@@ -54,15 +54,13 @@ final class MusicController {
     }
 
     func toggleRepeat() {
-        switch player.repeatMode {
-        case .none:
-            player.repeatMode = .all
-        case .all:
-            player.repeatMode = .one
-        case .one:
-            player.repeatMode = .none
-        default:
-            player.repeatMode = .none
-        }
+    switch player.repeatMode {
+    case .all:
+        player.repeatMode = .one
+    case .one:
+        player.repeatMode = .none
+    default:
+        player.repeatMode = .all
     }
+}
 }
