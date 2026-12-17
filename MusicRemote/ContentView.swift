@@ -2,6 +2,7 @@ import SwiftUI
 import Swifter
 import MediaPlayer
 import UIKit
+import MusicKit
 
 struct ContentView: View {
     @State private var server = HttpServer()
@@ -11,6 +12,7 @@ struct ContentView: View {
     @State private var oldBrightness: CGFloat = 0.5
 
     private let music = MusicController.shared
+    private let catalog = CatalogController.shared
 
     var body: some View {
         ZStack {
@@ -19,7 +21,7 @@ struct ContentView: View {
                     .font(.largeTitle)
                     .bold()
 
-                Text("Version 0.5")
+                Text("Version 0.6")
                     .foregroundColor(.secondary)
 
                 Text(status)
@@ -38,6 +40,16 @@ struct ContentView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(!running)
+
+                Button("Apple Music認証") {
+                    Task {
+                        let authorized = await catalog.authorize()
+                        status = authorized
+                            ? "Apple Music認証成功"
+                            : "Apple Music認証失敗"
+                    }
+                }
+                .buttonStyle(.bordered)
 
                 Button("疑似消灯モード") {
                     oldBrightness = UIScreen.main.brightness
@@ -157,7 +169,7 @@ struct ContentView: View {
             return .ok(.text("OK"))
         }
 
-        // プレイリスト一覧
+        // プレイリスト
 
         server["/playlists"] = { _ in
             let data = DispatchQueue.main.sync {
@@ -165,8 +177,6 @@ struct ContentView: View {
             }
             return .ok(.json(data))
         }
-
-        // プレイリスト内の曲一覧
 
         server["/playlist/:id"] = { request in
             let id = request.params[":id"] ?? ""
@@ -178,8 +188,6 @@ struct ContentView: View {
             return .ok(.json(data))
         }
 
-        // プレイリスト通常再生
-
         server.POST["/playlist/:id/play"] = { request in
             let id = request.params[":id"] ?? ""
 
@@ -189,8 +197,6 @@ struct ContentView: View {
 
             return .ok(.json(["success": success]))
         }
-
-        // プレイリストシャッフル再生
 
         server.POST["/playlist/:id/shuffle"] = { request in
             let id = request.params[":id"] ?? ""
@@ -202,13 +208,9 @@ struct ContentView: View {
             return .ok(.json(["success": success]))
         }
 
-        // 選択した曲から再生
-
         server.POST["/playlist/:id/track/:index"] = { request in
             let id = request.params[":id"] ?? ""
-            let index = Int(
-                request.params[":index"] ?? ""
-            ) ?? -1
+            let index = Int(request.params[":index"] ?? "") ?? -1
 
             let success = DispatchQueue.main.sync {
                 music.playTrack(
@@ -218,6 +220,47 @@ struct ContentView: View {
             }
 
             return .ok(.json(["success": success]))
+        }
+
+        // Apple Music検索
+
+        server["/search"] = { request in
+
+            let keyword = request.queryParams
+                .first(where: { $0.0 == "q" })?.1 ?? ""
+
+            if keyword.trimmingCharacters(
+                in: .whitespacesAndNewlines
+            ).isEmpty {
+                return .ok(.json([
+                    "success": true,
+                    "songs": []
+                ] as [String: Any]))
+            }
+
+            return asyncResponse {
+                let songs = try await catalog.search(keyword)
+
+                return [
+                    "success": true,
+                    "songs": songs
+                ]
+            }
+        }
+
+        // Apple Music検索結果から再生
+
+        server.POST["/catalog/play/:id"] = { request in
+
+            let id = request.params[":id"] ?? ""
+
+            return asyncResponse {
+                try await catalog.play(id)
+
+                return [
+                    "success": true
+                ]
+            }
         }
 
         do {
@@ -234,6 +277,66 @@ struct ContentView: View {
     }
 }
 
+// 非同期MusicKit処理をHTTPレスポンスに変換
+
+private final class ResponseBox {
+    private let lock = NSLock()
+
+    private var result: [String: Any] = [
+        "success": false,
+        "error": "通信タイムアウト"
+    ]
+
+    func set(_ value: [String: Any]) {
+        lock.lock()
+        result = value
+        lock.unlock()
+    }
+
+    func get() -> [String: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        return result
+    }
+}
+
+private func asyncResponse(
+    _ operation: @escaping () async throws -> [String: Any]
+) -> HttpResponse {
+
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = ResponseBox()
+
+    let task = Task {
+        defer {
+            semaphore.signal()
+        }
+
+        do {
+            box.set(try await operation())
+
+        } catch {
+            box.set([
+                "success": false,
+                "error": error.localizedDescription
+            ])
+        }
+    }
+
+    if semaphore.wait(
+        timeout: .now() + 25
+    ) == .timedOut {
+        task.cancel()
+
+        return .ok(.json([
+            "success": false,
+            "error": "通信タイムアウト"
+        ] as [String: Any]))
+    }
+
+    return .ok(.json(box.get()))
+}
+
 extension View {
     @ViewBuilder
     func persistentSystemOverlaysHidden() -> some View {
@@ -248,7 +351,6 @@ extension View {
 private let webPage = """
 <!DOCTYPE html>
 <html lang="ja">
-
 <head>
 
 <meta charset="UTF-8">
@@ -287,13 +389,13 @@ body {
 
 .navigation {
     display: flex;
-    gap: 8px;
+    gap: 6px;
     margin-bottom: 20px;
 }
 
 .navigation button {
     flex: 1;
-    font-size: 15px;
+    font-size: 14px;
     background: #292929;
     border-radius: 10px;
 }
@@ -407,15 +509,6 @@ button {
     font-size: 16px;
 }
 
-.library {
-    margin-top: 20px;
-}
-
-.library h2 {
-    font-size: 23px;
-    overflow-wrap: anywhere;
-}
-
 .library-row {
     display: flex;
     flex-direction: column;
@@ -423,12 +516,12 @@ button {
     text-align: left;
     padding: 16px 8px;
     border-bottom: 1px solid #333;
-    cursor: pointer;
     font-size: 16px;
     overflow-wrap: anywhere;
 }
 
-.library-row:active {
+.library-row:active,
+.search-row:active {
     background: #292929;
 }
 
@@ -456,9 +549,77 @@ button {
     color: #fa2d55;
 }
 
-#libraryMessage {
+#libraryMessage,
+#searchMessage {
     color: #aaa;
     font-size: 13px;
+    margin: 12px 0;
+    overflow-wrap: anywhere;
+}
+
+.search-box {
+    display: flex;
+    gap: 8px;
+    margin-bottom: 15px;
+}
+
+.search-box input {
+    flex: 1;
+    min-width: 0;
+    padding: 12px;
+    background: #292929;
+    border: 1px solid #444;
+    border-radius: 10px;
+    color: white;
+    font-size: 16px;
+}
+
+.search-box button {
+    background: #fa2d55;
+    border-radius: 10px;
+    font-size: 15px;
+}
+
+.search-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    gap: 12px;
+    padding: 12px 4px;
+    border-bottom: 1px solid #333;
+    text-align: left;
+    font-size: 15px;
+}
+
+.search-cover {
+    width: 56px;
+    height: 56px;
+    flex-shrink: 0;
+    object-fit: cover;
+    background: #292929;
+    border-radius: 7px;
+}
+
+.search-info {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.search-title {
+    font-size: 15px;
+    font-weight: bold;
+}
+
+.search-artist {
+    font-size: 12px;
+    color: #aaa;
+    margin-top: 5px;
+}
+
+.search-play {
+    color: #fa2d55;
+    font-size: 20px;
 }
 
 .footer {
@@ -496,6 +657,11 @@ button {
         ☰ ライブラリ
     </button>
 
+    <button id="searchTab"
+            onclick="showSearch()">
+        🔍 検索
+    </button>
+
 </div>
 
 <!-- 再生画面 -->
@@ -528,18 +694,12 @@ button {
 
 <div class="controls">
 
-    <button onclick="cmd('previous')">
-        ⏮
-    </button>
+    <button onclick="cmd('previous')">⏮</button>
 
     <button id="play"
-            onclick="togglePlay()">
-        ▶
-    </button>
+            onclick="togglePlay()">▶</button>
 
-    <button onclick="cmd('next')">
-        ⏭
-    </button>
+    <button onclick="cmd('next')">⏭</button>
 
 </div>
 
@@ -578,9 +738,7 @@ button {
 
 <!-- ライブラリ画面 -->
 
-<div id="libraryPage"
-     class="library"
-     style="display:none">
+<div id="libraryPage" style="display:none">
 
     <button class="back-button"
             id="backButton"
@@ -608,13 +766,38 @@ button {
     </div>
 
     <div id="libraryMessage"></div>
-
     <div id="libraryList"></div>
 
 </div>
 
+<!-- 検索画面 -->
+
+<div id="searchPage" style="display:none">
+
+    <h2>Apple Music</h2>
+
+    <form class="search-box"
+          onsubmit="searchMusic(); return false;">
+
+        <input type="search"
+               id="searchInput"
+               placeholder="曲名・アーティスト名"
+               autocomplete="off">
+
+        <button type="submit">検索</button>
+
+    </form>
+
+    <div id="searchMessage">
+        Apple Musicの楽曲を検索
+    </div>
+
+    <div id="searchResults"></div>
+
+</div>
+
 <div class="footer">
-    MusicRemote v0.5
+    MusicRemote v0.6
 </div>
 
 </div>
@@ -630,59 +813,37 @@ let updating = false;
 
 let currentPlaylist = null;
 let libraryRequest = 0;
+let searchRequest = 0;
 let libraryPlaying = false;
 
-const seek =
-    document.getElementById('seek');
+const $ = id => document.getElementById(id);
 
-const volume =
-    document.getElementById('volume');
+const seek = $('seek');
+const volume = $('volume');
+const cover = $('cover');
+const placeholder = $('placeholder');
 
-const cover =
-    document.getElementById('cover');
+const playerPage = $('playerPage');
+const libraryPage = $('libraryPage');
+const searchPage = $('searchPage');
 
-const placeholder =
-    document.getElementById('placeholder');
+const libraryList = $('libraryList');
+const libraryTitle = $('libraryTitle');
+const libraryMessage = $('libraryMessage');
+const playlistActions = $('playlistActions');
+const backButton = $('backButton');
 
-const playerPage =
-    document.getElementById('playerPage');
-
-const libraryPage =
-    document.getElementById('libraryPage');
-
-const libraryList =
-    document.getElementById('libraryList');
-
-const libraryTitle =
-    document.getElementById('libraryTitle');
-
-const libraryMessage =
-    document.getElementById('libraryMessage');
-
-const playlistActions =
-    document.getElementById('playlistActions');
-
-const backButton =
-    document.getElementById('backButton');
-
-const playerTab =
-    document.getElementById('playerTab');
-
-const libraryTab =
-    document.getElementById('libraryTab');
-
-
-// 音量表示
-
-function showVolume(value) {
-    document.getElementById(
-        'volumePercent'
-    ).textContent =
-        Math.round(Number(value) * 100) + '%';
-}
+const searchInput = $('searchInput');
+const searchResults = $('searchResults');
+const searchMessage = $('searchMessage');
 
 
 // 基本操作
+
+function showVolume(value) {
+    $('volumePercent').textContent =
+        Math.round(Number(value) * 100) + '%';
+}
 
 async function cmd(action) {
     try {
@@ -691,9 +852,7 @@ async function cmd(action) {
             { method: 'POST' }
         );
 
-        if (!response.ok) {
-            throw new Error('通信エラー');
-        }
+        if (!response.ok) throw new Error();
 
         setTimeout(update, 300);
 
@@ -706,14 +865,8 @@ function togglePlay() {
     cmd(playing ? 'pause' : 'play');
 }
 
-
-// 再生時間の変換
-
 function formatTime(value) {
-    value = Math.max(
-        0,
-        Math.floor(value || 0)
-    );
+    value = Math.max(0, Math.floor(value || 0));
 
     const min = Math.floor(value / 60);
     const sec = value % 60;
@@ -728,9 +881,7 @@ function formatTime(value) {
 seek.oninput = function() {
     seeking = true;
 
-    document.getElementById(
-        'position'
-    ).textContent =
+    $('position').textContent =
         formatTime(seek.value);
 };
 
@@ -747,7 +898,7 @@ seek.onpointercancel = function() {
 };
 
 
-// 音量スライダー
+// 音量
 
 volume.oninput = function() {
     changingVolume = true;
@@ -760,7 +911,6 @@ volume.onchange = async function() {
     await cmd('volume/' + volume.value);
 
     volumeLockUntil = Date.now() + 1500;
-
     changingVolume = false;
 };
 
@@ -782,9 +932,10 @@ cover.onerror = function() {
 };
 
 
-// 再生状態の更新
+// 再生状態
 
 async function update() {
+
     if (updating) return;
 
     updating = true;
@@ -795,44 +946,28 @@ async function update() {
             { cache: 'no-store' }
         );
 
-        if (!response.ok) {
-            throw new Error('通信エラー');
-        }
+        if (!response.ok) throw new Error();
 
         const s = await response.json();
 
-        document.getElementById(
-            'title'
-        ).textContent = s.title;
-
-        document.getElementById(
-            'artist'
-        ).textContent = s.artist;
-
-        document.getElementById(
-            'album'
-        ).textContent = s.album;
+        $('title').textContent = s.title;
+        $('artist').textContent = s.artist;
+        $('album').textContent = s.album;
 
         playing = s.playing;
 
-        document.getElementById(
-            'play'
-        ).textContent =
+        $('play').textContent =
             playing ? '⏸' : '▶';
 
         if (!seeking) {
             seek.max = s.duration || 1;
             seek.value = s.position || 0;
 
-            document.getElementById(
-                'position'
-            ).textContent =
+            $('position').textContent =
                 formatTime(s.position);
         }
 
-        document.getElementById(
-            'duration'
-        ).textContent =
+        $('duration').textContent =
             formatTime(s.duration);
 
         if (!changingVolume &&
@@ -842,8 +977,7 @@ async function update() {
             showVolume(s.volume);
         }
 
-        const shuffle =
-            document.getElementById('shuffle');
+        const shuffle = $('shuffle');
 
         shuffle.textContent =
             s.shuffle ? '🔀 ON' : '🔀 OFF';
@@ -853,21 +987,16 @@ async function update() {
             s.shuffle
         );
 
-        const repeat =
-            document.getElementById('repeat');
+        const repeat = $('repeat');
 
         if (s.repeat === 2) {
-
             repeat.textContent = '🔂 1曲';
 
         } else if (s.repeat === 3) {
-
             repeat.textContent = '🔁 全曲';
 
         } else {
-
             repeat.textContent = '🔁 OFF';
-
         }
 
         repeat.classList.toggle(
@@ -876,17 +1005,13 @@ async function update() {
         );
 
         const trackKey =
-            s.trackId +
-            s.title +
-            s.artist +
-            s.album;
+            s.trackId + s.title +
+            s.artist + s.album;
 
         if (lastTrack !== trackKey) {
-
             lastTrack = trackKey;
 
             cover.style.display = 'none';
-
             placeholder.style.display = 'block';
 
             cover.src =
@@ -894,59 +1019,75 @@ async function update() {
         }
 
     } catch(e) {
-
         console.log(e);
 
     } finally {
-
         updating = false;
-
     }
 }
 
 
-// 再生画面に切り替え
+// 画面切り替え
+
+function selectPage(page) {
+
+    playerPage.style.display =
+        page === 'player' ? 'block' : 'none';
+
+    libraryPage.style.display =
+        page === 'library' ? 'block' : 'none';
+
+    searchPage.style.display =
+        page === 'search' ? 'block' : 'none';
+
+    $('playerTab').classList.toggle(
+        'selected', page === 'player'
+    );
+
+    $('libraryTab').classList.toggle(
+        'selected', page === 'library'
+    );
+
+    $('searchTab').classList.toggle(
+        'selected', page === 'search'
+    );
+
+    window.scrollTo(0, 0);
+}
 
 function showPlayer() {
     libraryRequest++;
+    searchRequest++;
 
-    playerPage.style.display = 'block';
-
-    libraryPage.style.display = 'none';
-
-    playerTab.classList.add('selected');
-
-    libraryTab.classList.remove('selected');
-
-    window.scrollTo(0, 0);
+    selectPage('player');
 
     update();
 }
 
+function showSearch() {
+    libraryRequest++;
 
-// ライブラリの項目を追加
+    selectPage('search');
+}
+
+
+// ライブラリ項目
 
 function addLibraryRow(title, subtitle, action) {
 
-    const row =
-        document.createElement('button');
+    const row = document.createElement('button');
 
     row.className = 'library-row';
 
-    const name =
-        document.createElement('span');
-
+    const name = document.createElement('span');
     name.textContent = title;
 
-    const sub =
-        document.createElement('span');
+    const sub = document.createElement('span');
 
     sub.className = 'library-subtitle';
-
     sub.textContent = subtitle;
 
     row.appendChild(name);
-
     row.appendChild(sub);
 
     row.onclick = action;
@@ -960,33 +1101,21 @@ function addLibraryRow(title, subtitle, action) {
 async function showLibrary() {
 
     const request = ++libraryRequest;
+    searchRequest++;
 
-    playerPage.style.display = 'none';
-
-    libraryPage.style.display = 'block';
-
-    playerTab.classList.remove('selected');
-
-    libraryTab.classList.add('selected');
+    selectPage('library');
 
     playlistActions.style.display = 'none';
-
     backButton.style.display = 'none';
 
-    libraryTitle.textContent =
-        'プレイリスト';
-
+    libraryTitle.textContent = 'プレイリスト';
     libraryList.innerHTML = '';
 
-    libraryMessage.textContent =
-        '読み込み中...';
+    libraryMessage.textContent = '読み込み中...';
 
     currentPlaylist = null;
 
-    window.scrollTo(0, 0);
-
     try {
-
         const response = await fetch(
             '/playlists',
             { cache: 'no-store' }
@@ -994,41 +1123,30 @@ async function showLibrary() {
 
         if (!response.ok) throw new Error();
 
-        const playlists =
-            await response.json();
+        const playlists = await response.json();
 
         if (request !== libraryRequest) return;
 
         libraryMessage.textContent = '';
 
         if (playlists.length === 0) {
-
             libraryMessage.textContent =
                 'プレイリストがありません';
-
             return;
         }
 
         playlists.forEach(p => {
-
             addLibraryRow(
                 '♫ ' + p.name,
                 p.count + '曲',
-                () => openPlaylist(
-                    p.id,
-                    p.name
-                )
+                () => openPlaylist(p.id, p.name)
             );
-
         });
 
     } catch(e) {
-
         if (request === libraryRequest) {
-
             libraryMessage.textContent =
                 '読み込みに失敗しました';
-
         }
     }
 }
@@ -1043,20 +1161,16 @@ async function openPlaylist(id, name) {
     currentPlaylist = id;
 
     libraryTitle.textContent = name;
-
     libraryList.innerHTML = '';
 
     backButton.style.display = 'block';
-
     playlistActions.style.display = 'none';
 
-    libraryMessage.textContent =
-        '読み込み中...';
+    libraryMessage.textContent = '読み込み中...';
 
     window.scrollTo(0, 0);
 
     try {
-
         const response = await fetch(
             '/playlist/' + id,
             { cache: 'no-store' }
@@ -1072,37 +1186,22 @@ async function openPlaylist(id, name) {
             tracks.length + '曲';
 
         if (tracks.length > 0) {
-
-            playlistActions.style.display =
-                'flex';
-
+            playlistActions.style.display = 'flex';
         }
 
         tracks.forEach(track => {
-
             addLibraryRow(
-
-                (track.index + 1) +
-                    '. ' + track.title,
-
+                (track.index + 1) + '. ' + track.title,
                 track.artist + ' ・ ' +
                     formatTime(track.duration),
-
-                () => playTrack(
-                    id,
-                    track.index
-                )
+                () => playTrack(id, track.index)
             );
-
         });
 
     } catch(e) {
-
         if (request === libraryRequest) {
-
             libraryMessage.textContent =
                 '曲一覧の取得に失敗しました';
-
         }
     }
 }
@@ -1114,32 +1213,19 @@ async function playCurrentPlaylist(shuffle) {
 
     if (!currentPlaylist) return;
 
-    const action =
-        shuffle ? 'shuffle' : 'play';
+    const action = shuffle ? 'shuffle' : 'play';
 
     await libraryPlay(
-        '/playlist/' +
-        currentPlaylist +
-        '/' +
-        action
+        '/playlist/' + currentPlaylist + '/' + action
     );
 }
-
-
-// 曲を指定して再生
 
 async function playTrack(id, index) {
 
     await libraryPlay(
-        '/playlist/' +
-        id +
-        '/track/' +
-        index
+        '/playlist/' + id + '/track/' + index
     );
 }
-
-
-// ライブラリからの再生処理
 
 async function libraryPlay(path) {
 
@@ -1148,7 +1234,6 @@ async function libraryPlay(path) {
     libraryPlaying = true;
 
     try {
-
         const response = await fetch(
             path,
             { method: 'POST' }
@@ -1166,7 +1251,7 @@ async function libraryPlay(path) {
 
         } else {
 
-            alert('再生できませんでした');
+            alert(result.error || '再生できませんでした');
 
         }
 
@@ -1182,7 +1267,142 @@ async function libraryPlay(path) {
 }
 
 
-// 1秒ごとに再生状態を更新
+// Apple Music検索
+
+async function searchMusic() {
+
+    const keyword = searchInput.value.trim();
+
+    if (!keyword) return;
+
+    const request = ++searchRequest;
+
+    searchInput.blur();
+
+    searchResults.innerHTML = '';
+
+    searchMessage.textContent = '検索中...';
+
+    try {
+
+        const response = await fetch(
+            '/search?q=' + encodeURIComponent(keyword),
+            { cache: 'no-store' }
+        );
+
+        if (!response.ok) throw new Error();
+
+        const result = await response.json();
+
+        if (request !== searchRequest) return;
+
+        if (!result.success) {
+
+            searchMessage.textContent =
+                result.error || '検索に失敗しました';
+
+            return;
+        }
+
+        const songs = result.songs || [];
+
+        searchMessage.textContent =
+            songs.length + '件の検索結果';
+
+        if (songs.length === 0) {
+
+            searchMessage.textContent =
+                '楽曲が見つかりませんでした';
+
+            return;
+        }
+
+        songs.forEach(song => {
+
+            addSearchRow(song);
+
+        });
+
+    } catch(e) {
+
+        if (request === searchRequest) {
+
+            searchMessage.textContent =
+                '検索通信に失敗しました';
+
+        }
+    }
+}
+
+
+// 検索結果の表示
+
+function addSearchRow(song) {
+
+    const row = document.createElement('button');
+
+    row.className = 'search-row';
+
+    const image = document.createElement('img');
+
+    image.className = 'search-cover';
+
+    if (song.artwork) {
+        image.src = song.artwork;
+    }
+
+    image.loading = 'lazy';
+
+    image.onerror = function() {
+        image.removeAttribute('src');
+    };
+
+    const info = document.createElement('div');
+
+    info.className = 'search-info';
+
+    const title = document.createElement('div');
+
+    title.className = 'search-title';
+    title.textContent = song.title;
+
+    const artist = document.createElement('div');
+
+    artist.className = 'search-artist';
+
+    artist.textContent =
+        song.artist + ' ・ ' +
+        formatTime(song.duration);
+
+    const playIcon = document.createElement('span');
+
+    playIcon.className = 'search-play';
+    playIcon.textContent = '▶';
+
+    info.appendChild(title);
+    info.appendChild(artist);
+
+    row.appendChild(image);
+    row.appendChild(info);
+    row.appendChild(playIcon);
+
+    row.onclick = () => playCatalogSong(song.id);
+
+    searchResults.appendChild(row);
+}
+
+
+// 検索結果から再生
+
+async function playCatalogSong(id) {
+
+    await libraryPlay(
+        '/catalog/play/' + encodeURIComponent(id)
+    );
+}
+
+
+// 自動更新
 
 setInterval(update, 1000);
 
