@@ -1,6 +1,6 @@
 import SwiftUI
-import MediaPlayer
 import Swifter
+import MediaPlayer
 
 struct ContentView: View {
     @State private var server = HttpServer()
@@ -9,14 +9,13 @@ struct ContentView: View {
     private let music = MusicController.shared
 
     var body: some View {
-        VStack(spacing: 25) {
-            Image(systemName: "music.note.house")
-                .font(.system(size: 70))
-                .foregroundColor(.pink)
-
+        VStack(spacing: 24) {
             Text("MusicRemote")
                 .font(.largeTitle)
                 .bold()
+
+            Text("Version 0.4")
+                .foregroundColor(.secondary)
 
             Text(status)
 
@@ -24,28 +23,22 @@ struct ContentView: View {
                 startServer()
             }
             .buttonStyle(.borderedProminent)
-            .tint(.pink)
 
             Button("サーバー停止") {
                 server.stop()
-                status = "停止中"
                 UIApplication.shared.isIdleTimerDisabled = false
+                status = "停止中"
             }
-
-            Text("Port: 8080")
-                .foregroundColor(.gray)
-
-            Text("MusicRemote v0.3")
-                .font(.caption)
+            .buttonStyle(.bordered)
         }
         .padding()
     }
 
     func startServer() {
-        guard !server.operating else { return }
+        MPMediaLibrary.requestAuthorization { _ in }
 
         server["/"] = { _ in
-            return .ok(.html(webPage))
+            .ok(.html(webPage))
         }
 
         server["/status"] = { _ in
@@ -55,45 +48,55 @@ struct ContentView: View {
             return .ok(.json(data))
         }
 
-        server.POST["/play"] = { _ in
-            DispatchQueue.main.async {
-                music.play()
+        server["/artwork"] = { _ in
+            let data = DispatchQueue.main.sync {
+                music.artwork()
             }
+
+            guard let data = data else {
+                return .notFound
+            }
+
+            return .raw(
+                200,
+                "OK",
+                [
+                    "Content-Type": "image/jpeg",
+                    "Cache-Control": "no-cache"
+                ],
+                { writer in
+                    try writer.write(data)
+                }
+            )
+        }
+
+        server.POST["/play"] = { _ in
+            DispatchQueue.main.async { music.play() }
             return .ok(.text("OK"))
         }
 
         server.POST["/pause"] = { _ in
-            DispatchQueue.main.async {
-                music.pause()
-            }
+            DispatchQueue.main.async { music.pause() }
             return .ok(.text("OK"))
         }
 
         server.POST["/next"] = { _ in
-            DispatchQueue.main.async {
-                music.next()
-            }
+            DispatchQueue.main.async { music.next() }
             return .ok(.text("OK"))
         }
 
         server.POST["/previous"] = { _ in
-            DispatchQueue.main.async {
-                music.previous()
-            }
+            DispatchQueue.main.async { music.previous() }
             return .ok(.text("OK"))
         }
 
         server.POST["/shuffle"] = { _ in
-            DispatchQueue.main.async {
-                music.toggleShuffle()
-            }
+            DispatchQueue.main.async { music.toggleShuffle() }
             return .ok(.text("OK"))
         }
 
         server.POST["/repeat"] = { _ in
-            DispatchQueue.main.async {
-                music.toggleRepeat()
-            }
+            DispatchQueue.main.async { music.toggleRepeat() }
             return .ok(.text("OK"))
         }
 
@@ -107,262 +110,368 @@ struct ContentView: View {
             return .ok(.text("OK"))
         }
 
+        server.POST["/volume/:value"] = { request in
+            if let value = request.params[":value"],
+               let volume = Float(value) {
+                DispatchQueue.main.async {
+                    music.setVolume(volume)
+                }
+            }
+            return .ok(.text("OK"))
+        }
+
         do {
             try server.start(8080, forceIPv4: true)
-            status = "サーバー稼働中"
             UIApplication.shared.isIdleTimerDisabled = true
+            status = "サーバー起動中 :8080"
         } catch {
-            status = "エラー: \(error.localizedDescription)"
+            status = "起動失敗: \(error)"
         }
-    }
-
-    private var webPage: String {
-        """
-        <!DOCTYPE html>
-        <html lang="ja">
-        <head>
-        <meta charset="UTF-8">
-        <meta name="viewport"
-              content="width=device-width, initial-scale=1">
-        <title>MusicRemote</title>
-
-        <style>
-        * {
-            box-sizing: border-box;
-        }
-
-        body {
-            background: #121212;
-            color: white;
-            font-family: -apple-system, sans-serif;
-            margin: 0;
-            padding: 25px;
-        }
-
-        .player {
-            max-width: 420px;
-            margin: auto;
-        }
-
-        .artwork {
-            aspect-ratio: 1;
-            background: linear-gradient(145deg,
-                        #fa2d48, #59152b);
-            border-radius: 20px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 100px;
-            margin: 25px 0;
-        }
-
-        h1 {
-            font-size: 23px;
-        }
-
-        #title {
-            font-size: 25px;
-            font-weight: bold;
-        }
-
-        #artist {
-            color: #aaa;
-            margin-top: 5px;
-        }
-
-        input[type=range] {
-            width: 100%;
-            accent-color: #fa2d48;
-        }
-
-        .time {
-            display: flex;
-            justify-content: space-between;
-            color: #aaa;
-            font-size: 13px;
-        }
-
-        .controls {
-            display: flex;
-            justify-content: space-around;
-            align-items: center;
-            margin: 25px 0;
-        }
-
-        button {
-            background: transparent;
-            color: white;
-            border: none;
-            font-size: 30px;
-            padding: 12px;
-            cursor: pointer;
-        }
-
-        #playButton {
-            font-size: 45px;
-        }
-
-        .active {
-            color: #fa2d48;
-        }
-
-        .options {
-            display: flex;
-            justify-content: space-around;
-        }
-
-        .options button {
-            font-size: 16px;
-            background: #252525;
-            border-radius: 12px;
-        }
-
-        footer {
-            text-align: center;
-            color: #666;
-            margin-top: 35px;
-            font-size: 12px;
-        }
-        </style>
-        </head>
-
-        <body>
-        <div class="player">
-
-        <h1>MusicRemote</h1>
-
-        <div class="artwork">♫</div>
-
-        <div id="title">読み込み中...</div>
-        <div id="artist"></div>
-
-        <br>
-
-        <input id="seek" type="range"
-               min="0" max="100" value="0" step="1">
-
-        <div class="time">
-            <span id="position">0:00</span>
-            <span id="duration">0:00</span>
-        </div>
-
-        <div class="controls">
-            <button onclick="send('previous')">⏮</button>
-            <button id="playButton"
-                    onclick="togglePlay()">▶</button>
-            <button onclick="send('next')">⏭</button>
-        </div>
-
-        <div class="options">
-            <button id="shuffle"
-                    onclick="send('shuffle')">
-                シャッフル
-            </button>
-
-            <button id="repeat"
-                    onclick="send('repeat')">
-                リピート
-            </button>
-        </div>
-
-        <footer>MusicRemote v0.3</footer>
-
-        </div>
-
-        <script>
-        let playing = false;
-        let dragging = false;
-
-        const seek = document.getElementById('seek');
-
-        function formatTime(seconds) {
-            seconds = Math.max(0, Math.floor(seconds || 0));
-            const m = Math.floor(seconds / 60);
-            const s = seconds % 60;
-            return m + ':' + String(s).padStart(2, '0');
-        }
-
-        async function send(command) {
-            try {
-                await fetch('/' + command, {
-                    method: 'POST'
-                });
-                setTimeout(update, 300);
-            } catch(e) {
-                console.log(e);
-            }
-        }
-
-        function togglePlay() {
-            send(playing ? 'pause' : 'play');
-        }
-
-        seek.addEventListener('input', () => {
-            dragging = true;
-            document.getElementById('position').textContent =
-                formatTime(Number(seek.value));
-        });
-
-        seek.addEventListener('change', async () => {
-            await send('seek/' + seek.value);
-            dragging = false;
-        });
-
-        async function update() {
-            try {
-                const response = await fetch('/status', {
-                    cache: 'no-store'
-                });
-
-                const s = await response.json();
-
-                playing = s.playing;
-
-                document.getElementById('title').textContent =
-                    s.title;
-
-                document.getElementById('artist').textContent =
-                    s.artist;
-
-                document.getElementById('playButton').textContent =
-                    playing ? '⏸' : '▶';
-
-                if (!dragging) {
-                    seek.max = Math.max(1, s.duration);
-                    seek.value = s.position;
-
-                    document.getElementById('position').textContent =
-                        formatTime(s.position);
-                }
-
-                document.getElementById('duration').textContent =
-                    formatTime(s.duration);
-
-                document.getElementById('shuffle')
-                    .classList.toggle('active', s.shuffle);
-
-                const repeat = document.getElementById('repeat');
-
-                repeat.classList.toggle(
-                    'active', s.repeat === 2 || s.repeat === 3
-                );
-
-                repeat.textContent =
-                    s.repeat === 2 ? 'リピート：1曲' :
-                    s.repeat === 3 ? 'リピート：全曲' :
-                    'リピート：OFF';
-
-            } catch(e) {
-                console.log(e);
-            }
-        }
-
-        setInterval(update, 1000);
-        update();
-        </script>
-
-        </body>
-        </html>
-        """
     }
 }
+
+private let webPage = """
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+content="width=device-width, initial-scale=1.0">
+
+<title>MusicRemote</title>
+
+<style>
+* {
+    box-sizing: border-box;
+}
+
+body {
+    background: #121212;
+    color: white;
+    font-family: -apple-system, sans-serif;
+    margin: 0;
+    padding: 24px;
+}
+
+.container {
+    max-width: 400px;
+    margin: auto;
+}
+
+.header {
+    text-align: center;
+    color: #999;
+    font-size: 13px;
+    letter-spacing: 2px;
+    margin-bottom: 24px;
+}
+
+.artwork {
+    width: 100%;
+    aspect-ratio: 1;
+    background: #292929;
+    border-radius: 16px;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 100px;
+    box-shadow: 0 15px 40px #0008;
+}
+
+.artwork img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+#title {
+    font-size: 24px;
+    font-weight: bold;
+    margin-top: 28px;
+}
+
+#artist {
+    color: #aaa;
+    margin-top: 6px;
+}
+
+#album {
+    color: #777;
+    font-size: 13px;
+    margin-top: 5px;
+}
+
+input[type=range] {
+    width: 100%;
+    accent-color: #fa2d55;
+}
+
+.seek {
+    margin-top: 25px;
+}
+
+.times {
+    display: flex;
+    justify-content: space-between;
+    color: #aaa;
+    font-size: 12px;
+}
+
+.controls {
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    margin: 30px 0;
+}
+
+button {
+    background: transparent;
+    color: white;
+    border: none;
+    font-size: 30px;
+    cursor: pointer;
+    padding: 10px;
+}
+
+#play {
+    font-size: 48px;
+}
+
+.active {
+    color: #fa2d55;
+}
+
+.volume {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 25px 0;
+}
+
+.modes {
+    display: flex;
+    justify-content: space-around;
+}
+
+.modes button {
+    font-size: 16px;
+}
+
+.footer {
+    text-align: center;
+    color: #666;
+    font-size: 12px;
+    margin-top: 30px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="header">MUSIC REMOTE</div>
+
+<div class="artwork">
+    <span id="placeholder">♫</span>
+    <img id="cover" style="display:none">
+</div>
+
+<div id="title">再生していません</div>
+<div id="artist"></div>
+<div id="album"></div>
+
+<div class="seek">
+    <input type="range" id="seek"
+           min="0" max="100" value="0">
+
+    <div class="times">
+        <span id="position">0:00</span>
+        <span id="duration">0:00</span>
+    </div>
+</div>
+
+<div class="controls">
+    <button onclick="cmd('previous')">⏮</button>
+    <button id="play" onclick="togglePlay()">▶</button>
+    <button onclick="cmd('next')">⏭</button>
+</div>
+
+<div class="volume">
+    <span>🔈</span>
+    <input type="range" id="volume"
+           min="0" max="1" step="0.01" value="0.5">
+    <span>🔊</span>
+</div>
+
+<div class="modes">
+    <button id="shuffle"
+            onclick="cmd('shuffle')">
+        🔀 OFF
+    </button>
+
+    <button id="repeat"
+            onclick="cmd('repeat')">
+        🔁 OFF
+    </button>
+</div>
+
+<div class="footer">MusicRemote v0.4</div>
+
+</div>
+
+<script>
+let playing = false;
+let lastTrack = null;
+let seeking = false;
+let changingVolume = false;
+
+const seek = document.getElementById('seek');
+const volume = document.getElementById('volume');
+const cover = document.getElementById('cover');
+const placeholder = document.getElementById('placeholder');
+
+async function cmd(action) {
+    try {
+        await fetch('/' + action, {
+            method: 'POST'
+        });
+        setTimeout(update, 300);
+    } catch(e) {
+        console.log(e);
+    }
+}
+
+function togglePlay() {
+    cmd(playing ? 'pause' : 'play');
+}
+
+function formatTime(value) {
+    value = Math.floor(value || 0);
+
+    const min = Math.floor(value / 60);
+    const sec = value % 60;
+
+    return min + ':' + String(sec).padStart(2, '0');
+}
+
+seek.oninput = function() {
+    seeking = true;
+
+    document.getElementById('position').textContent =
+        formatTime(seek.value);
+};
+
+seek.onchange = async function() {
+    await cmd('seek/' + seek.value);
+
+    setTimeout(() => {
+        seeking = false;
+    }, 500);
+};
+
+volume.oninput = function() {
+    changingVolume = true;
+};
+
+volume.onchange = async function() {
+    await cmd('volume/' + volume.value);
+
+    setTimeout(() => {
+        changingVolume = false;
+    }, 500);
+};
+
+cover.onload = function() {
+    cover.style.display = 'block';
+    placeholder.style.display = 'none';
+};
+
+cover.onerror = function() {
+    cover.style.display = 'none';
+    placeholder.style.display = 'block';
+};
+
+async function update() {
+    try {
+        const response = await fetch('/status', {
+            cache: 'no-store'
+        });
+
+        const s = await response.json();
+
+        document.getElementById('title').textContent =
+            s.title;
+
+        document.getElementById('artist').textContent =
+            s.artist;
+
+        document.getElementById('album').textContent =
+            s.album;
+
+        playing = s.playing;
+
+        document.getElementById('play').textContent =
+            playing ? '⏸' : '▶';
+
+        if (!seeking) {
+            seek.max = s.duration || 1;
+            seek.value = s.position || 0;
+
+            document.getElementById('position').textContent =
+                formatTime(s.position);
+        }
+
+        document.getElementById('duration').textContent =
+            formatTime(s.duration);
+
+        if (!changingVolume) {
+            volume.value = s.volume;
+        }
+
+        const shuffle =
+            document.getElementById('shuffle');
+
+        shuffle.textContent =
+            s.shuffle ? '🔀 ON' : '🔀 OFF';
+
+        shuffle.classList.toggle('active', s.shuffle);
+
+        const repeat =
+            document.getElementById('repeat');
+
+        if (s.repeat === 2) {
+            repeat.textContent = '🔂 1曲';
+        } else if (s.repeat === 3) {
+            repeat.textContent = '🔁 全曲';
+        } else {
+            repeat.textContent = '🔁 OFF';
+        }
+
+        repeat.classList.toggle(
+            'active',
+            s.repeat === 2 || s.repeat === 3
+        );
+
+        const trackKey =
+            s.trackId + s.title + s.artist + s.album;
+
+        if (lastTrack !== trackKey) {
+            lastTrack = trackKey;
+
+            cover.src = '/artwork?t=' + Date.now();
+        }
+
+    } catch(e) {
+        console.log(e);
+    }
+}
+
+setInterval(update, 1000);
+update();
+</script>
+
+</body>
+</html>
+"""
