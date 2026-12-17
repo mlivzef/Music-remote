@@ -1,5 +1,6 @@
 import Foundation
 import MusicKit
+import MediaPlayer
 
 final class CatalogController {
 
@@ -18,7 +19,7 @@ final class CatalogController {
                 code: 1,
                 userInfo: [
                     NSLocalizedDescriptionKey:
-                        "Apple Musicのアクセスが許可されていません"
+                        "Apple Musicへのアクセスが許可されていません"
                 ]
             )
         }
@@ -44,5 +45,25 @@ final class CatalogController {
                     .absoluteString ?? ""
             ]
         }
+    }
+
+    @MainActor
+    func play(_ id: String) async throws {
+
+        guard await authorize() else {
+            throw NSError(
+                domain: "MusicRemote",
+                code: 1,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Apple Musicへのアクセスが許可されていません"
+                ]
+            )
+        }
+
+        let player = MPMusicPlayerController.systemMusicPlayer
+
+        player.setQueue(with: [id])
+        player.play()
     }
 }
