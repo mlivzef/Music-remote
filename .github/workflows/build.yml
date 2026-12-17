@@ -1,13 +1,14 @@
 name: Build MusicRemote IPA
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout
@@ -16,10 +17,10 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
-      - name: Generate Xcode project
+      - name: Generate Xcode Project
         run: xcodegen generate
 
-      - name: Build application
+      - name: Build MusicRemote
         run: |
           xcodebuild \
             -project MusicRemote.xcodeproj \
