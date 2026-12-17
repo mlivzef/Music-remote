@@ -3,6 +3,7 @@ import Swifter
 import MediaPlayer
 import UIKit
 import MusicKit
+import Combine
 
 struct ContentView: View {
 
@@ -12,91 +13,371 @@ struct ContentView: View {
     @State private var darkMode = false
     @State private var oldBrightness: CGFloat = 0.5
 
+    @State private var serverURL = ""
+    @State private var qrImage: UIImage?
+    @State private var copied = false
+    @State private var bonjourPublished = false
+    @State private var bonjourStatus = "準備中"
+    @State private var authStatus = ""
+
+    @AppStorage("autoStart")
+    private var autoStart = false
+
     private let music = MusicController.shared
     private let catalog = CatalogController.shared
     private let queue = QueueController.shared
+    private let network = NetworkController.shared
+    private let bonjour = BonjourController.shared
+
+    private let networkTimer = Timer.publish(
+        every: 3,
+        on: .main,
+        in: .common
+    ).autoconnect()
 
     var body: some View {
+
         ZStack {
-            VStack(spacing: 24) {
 
-                Text("MusicRemote")
-                    .font(.largeTitle)
-                    .bold()
+            ScrollView {
 
-                Text("Version 0.7")
-                    .foregroundColor(.secondary)
+                VStack(spacing: 18) {
 
-                Text(status)
+                    Image(systemName: "music.note.house.fill")
+                        .font(.system(size: 48))
+                        .foregroundColor(.pink)
 
-                Button("サーバー起動") {
-                    startServer()
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(running)
+                    Text("MusicRemote")
+                        .font(.largeTitle)
+                        .bold()
 
-                Button("サーバー停止") {
-                    music.stopQueueMonitor()
-                    server.stop()
-                    UIApplication.shared.isIdleTimerDisabled = false
-                    running = false
-                    status = "停止中"
-                }
-                .buttonStyle(.bordered)
-                .disabled(!running)
+                    Text("Version 0.8")
+                        .foregroundColor(.secondary)
 
-                Button("Apple Music認証") {
-                    Task {
-                        let authorized = await catalog.authorize()
-                        status = authorized
-                            ? "Apple Music認証成功"
-                            : "Apple Music認証失敗"
+                    HStack {
+
+                        Circle()
+                            .fill(running ? Color.green : Color.gray)
+                            .frame(width: 10, height: 10)
+
+                        Text(status)
+                            .font(.subheadline)
                     }
-                }
-                .buttonStyle(.bordered)
 
-                Button("疑似消灯モード") {
-                    oldBrightness = UIScreen.main.brightness
-                    UIScreen.main.brightness = 0
-                    darkMode = true
-                }
-                .buttonStyle(.bordered)
-                .disabled(!running)
+                    if running {
 
-                Text("消灯中は画面タップで復帰")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                        connectionCard
+                    }
+
+                    Button {
+
+                        if running {
+                            stopServer()
+                        } else {
+                            startServer()
+                        }
+
+                    } label: {
+
+                        Label(
+                            running
+                                ? "サーバー停止"
+                                : "サーバー起動",
+                            systemImage: running
+                                ? "stop.circle.fill"
+                                : "play.circle.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(running ? .red : .pink)
+
+                    Toggle(
+                        "アプリ起動時に自動起動",
+                        isOn: $autoStart
+                    )
+                    .padding(12)
+                    .background(Color.secondary.opacity(0.08))
+                    .cornerRadius(12)
+
+                    Button("Apple Music認証") {
+
+                        Task {
+
+                            let authorized =
+                                await catalog.authorize()
+
+                            authStatus = authorized
+                                ? "Apple Music認証成功"
+                                : "Apple Music認証失敗"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+
+                    if !authStatus.isEmpty {
+
+                        Text(authStatus)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+
+                    Button {
+
+                        oldBrightness =
+                            UIScreen.main.brightness
+
+                        UIScreen.main.brightness = 0
+
+                        darkMode = true
+
+                    } label: {
+
+                        Label(
+                            "疑似消灯モード",
+                            systemImage: "moon.fill"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!running)
+
+                    Text("消灯中は画面タップで復帰")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+
+                    Text("MusicRemote Server v0.8")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .padding(.top, 8)
+                }
+                .padding(20)
             }
-            .padding()
 
             if darkMode {
+
                 Color.black
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        UIScreen.main.brightness = oldBrightness
+
+                        UIScreen.main.brightness =
+                            oldBrightness
+
                         darkMode = false
                     }
                     .persistentSystemOverlaysHidden()
             }
         }
         .statusBar(hidden: darkMode)
+
+        .onAppear {
+
+            if autoStart && !running {
+                startServer()
+            }
+        }
+
+        .onReceive(networkTimer) { _ in
+
+            if running {
+                refreshNetwork()
+            }
+        }
     }
 
+    // 接続情報カード
+
+    private var connectionCard: some View {
+
+        VStack(spacing: 12) {
+
+            Text("接続用URL")
+                .font(.headline)
+
+            Text(
+                serverURL.isEmpty
+                    ? "Wi-FiのIPアドレスを取得できません"
+                    : serverURL
+            )
+            .font(.system(
+                size: 16,
+                design: .monospaced
+            ))
+            .multilineTextAlignment(.center)
+            .textSelection(.enabled)
+
+            Button {
+
+                UIPasteboard.general.string =
+                    serverURL
+
+                copied = true
+
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 2
+                ) {
+                    copied = false
+                }
+
+            } label: {
+
+                Label(
+                    copied
+                        ? "コピーしました"
+                        : "URLをコピー",
+                    systemImage: copied
+                        ? "checkmark"
+                        : "doc.on.doc"
+                )
+            }
+            .buttonStyle(.bordered)
+            .disabled(serverURL.isEmpty)
+
+            if let image = qrImage {
+
+                Image(uiImage: image)
+                    .interpolation(.none)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 150, height: 150)
+                    .padding(12)
+                    .background(Color.white)
+                    .cornerRadius(12)
+
+                Text("操作端末のカメラで読み取ってください")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Divider()
+
+            HStack {
+
+                Image(systemName: "wifi")
+                    .foregroundColor(
+                        bonjourPublished
+                            ? Color.green
+                            : Color.secondary
+                    )
+
+                Text("Bonjour：\(bonjourStatus)")
+                    .font(.caption)
+            }
+
+            if bonjourPublished {
+
+                Text(bonjour.serviceName)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            Button {
+
+                refreshNetwork()
+
+            } label: {
+
+                Label(
+                    "接続情報を更新",
+                    systemImage: "arrow.clockwise"
+                )
+                .font(.caption)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity)
+        .background(Color.secondary.opacity(0.1))
+        .cornerRadius(16)
+    }
+
+    // ネットワーク情報更新
+
+    private func refreshNetwork() {
+
+        let newURL =
+            network.getServerURL() ?? ""
+
+        if serverURL != newURL {
+
+            serverURL = newURL
+
+            qrImage = newURL.isEmpty
+                ? nil
+                : network.generateQRCode(from: newURL)
+        }
+
+        bonjourPublished = bonjour.isPublished
+
+        if bonjour.isPublished {
+
+            bonjourStatus = "公開中"
+
+        } else {
+
+            bonjourStatus =
+                bonjour.lastError ?? "準備中"
+        }
+    }
+
+    // サーバー停止
+
+    private func stopServer() {
+
+        music.stopQueueMonitor()
+
+        bonjour.stop()
+
+        server.stop()
+
+        UIApplication.shared.isIdleTimerDisabled =
+            false
+
+        running = false
+        status = "停止中"
+
+        serverURL = ""
+        qrImage = nil
+
+        bonjourPublished = false
+        bonjourStatus = "停止中"
+
+        copied = false
+
+        if darkMode {
+
+            UIScreen.main.brightness =
+                oldBrightness
+
+            darkMode = false
+        }
+    }
+
+    // サーバー起動
+
     func startServer() {
+
+        guard !running else {
+            return
+        }
 
         MPMediaLibrary.requestAuthorization { _ in }
 
         server["/"] = { _ in
+
             .ok(.html(webPage))
         }
 
+        // 再生状態
+
         server["/status"] = { _ in
+
             let data = DispatchQueue.main.sync {
                 music.status()
             }
+
             return .ok(.json(data))
         }
+
+        // ジャケット画像
 
         server["/artwork"] = { _ in
 
@@ -121,49 +402,75 @@ struct ContentView: View {
             )
         }
 
+        // サーバー情報
+
+        server["/info"] = { _ in
+
+            return .ok(.json([
+                "name": "MusicRemote",
+                "version": "0.8",
+                "port": 8080,
+                "platform": "iOS"
+            ] as [String: Any]))
+        }
+
         // 基本操作
 
         server.POST["/play"] = { _ in
+
             DispatchQueue.main.async {
                 music.play()
             }
+
             return .ok(.text("OK"))
         }
 
         server.POST["/pause"] = { _ in
+
             DispatchQueue.main.async {
                 music.pause()
             }
+
             return .ok(.text("OK"))
         }
 
         server.POST["/next"] = { _ in
+
             DispatchQueue.main.async {
                 music.next()
             }
+
             return .ok(.text("OK"))
         }
 
         server.POST["/previous"] = { _ in
+
             DispatchQueue.main.async {
                 music.previous()
             }
+
             return .ok(.text("OK"))
         }
 
         server.POST["/shuffle"] = { _ in
+
             DispatchQueue.main.async {
                 music.toggleShuffle()
             }
+
             return .ok(.text("OK"))
         }
 
         server.POST["/repeat"] = { _ in
+
             DispatchQueue.main.async {
                 music.toggleRepeat()
             }
+
             return .ok(.text("OK"))
         }
+
+        // シーク
 
         server.POST["/seek/:seconds"] = { request in
 
@@ -178,6 +485,8 @@ struct ContentView: View {
             return .ok(.text("OK"))
         }
 
+        // 音量
+
         server.POST["/volume/:value"] = { request in
 
             if let value = request.params[":value"],
@@ -191,7 +500,7 @@ struct ContentView: View {
             return .ok(.text("OK"))
         }
 
-        // プレイリスト
+        // プレイリスト一覧
 
         server["/playlists"] = { _ in
 
@@ -201,6 +510,8 @@ struct ContentView: View {
 
             return .ok(.json(data))
         }
+
+        // プレイリスト内の曲
 
         server["/playlist/:id"] = { request in
 
@@ -213,6 +524,8 @@ struct ContentView: View {
             return .ok(.json(data))
         }
 
+        // プレイリスト再生
+
         server.POST["/playlist/:id/play"] = { request in
 
             let id = request.params[":id"] ?? ""
@@ -221,8 +534,12 @@ struct ContentView: View {
                 music.playPlaylist(id)
             }
 
-            return .ok(.json(["success": success]))
+            return .ok(.json([
+                "success": success
+            ]))
         }
+
+        // プレイリストシャッフル
 
         server.POST["/playlist/:id/shuffle"] = { request in
 
@@ -232,8 +549,12 @@ struct ContentView: View {
                 music.playPlaylist(id, shuffle: true)
             }
 
-            return .ok(.json(["success": success]))
+            return .ok(.json([
+                "success": success
+            ]))
         }
+
+        // プレイリスト内の曲を指定
 
         server.POST["/playlist/:id/track/:index"] = { request in
 
@@ -244,13 +565,16 @@ struct ContentView: View {
             ) ?? -1
 
             let success = DispatchQueue.main.sync {
+
                 music.playTrack(
                     playlistId: id,
                     index: index
                 )
             }
 
-            return .ok(.json(["success": success]))
+            return .ok(.json([
+                "success": success
+            ]))
         }
 
         // 楽曲検索
@@ -262,7 +586,8 @@ struct ContentView: View {
 
             return asyncResponse {
 
-                let songs = try await catalog.search(keyword)
+                let songs =
+                    try await catalog.search(keyword)
 
                 return [
                     "success": true,
@@ -270,6 +595,8 @@ struct ContentView: View {
                 ]
             }
         }
+
+        // 検索結果から再生
 
         server.POST["/catalog/play/:id"] = { request in
 
@@ -279,7 +606,9 @@ struct ContentView: View {
 
                 try await catalog.play(id)
 
-                return ["success": true]
+                return [
+                    "success": true
+                ]
             }
         }
 
@@ -366,11 +695,12 @@ struct ContentView: View {
             ]))
         }
 
-        // キュー先頭を再生
+        // キュー再生
 
         server.POST["/queue/play"] = { _ in
 
             guard queue.count() > 0 else {
+
                 return .ok(.json([
                     "success": false
                 ]))
@@ -385,25 +715,37 @@ struct ContentView: View {
             ]))
         }
 
-        // サーバー起動
+        // HTTPサーバー起動
 
         do {
-            try server.start(8080, forceIPv4: true)
 
-            UIApplication.shared.isIdleTimerDisabled = true
+            try server.start(
+                8080,
+                forceIPv4: true
+            )
+
+            UIApplication.shared.isIdleTimerDisabled =
+                true
 
             music.startQueueMonitor()
 
+            bonjour.start(port: 8080)
+
             running = true
-            status = "サーバー起動中 :8080"
+            status = "サーバー起動中"
+
+            refreshNetwork()
 
         } catch {
+
+            running = false
+
             status = "起動失敗: \(error)"
         }
     }
 }
 
-// 非同期処理
+// 非同期レスポンス
 
 private final class ResponseBox {
 
@@ -417,14 +759,19 @@ private final class ResponseBox {
     func set(_ value: [String: Any]) {
 
         lock.lock()
+
         result = value
+
         lock.unlock()
     }
 
     func get() -> [String: Any] {
 
         lock.lock()
-        defer { lock.unlock() }
+
+        defer {
+            lock.unlock()
+        }
 
         return result
     }
@@ -435,6 +782,7 @@ private func asyncResponse(
 ) -> HttpResponse {
 
     let semaphore = DispatchSemaphore(value: 0)
+
     let box = ResponseBox()
 
     let task = Task {
@@ -444,9 +792,13 @@ private func asyncResponse(
         }
 
         do {
-            box.set(try await operation())
+
+            box.set(
+                try await operation()
+            )
 
         } catch {
+
             box.set([
                 "success": false,
                 "error": error.localizedDescription
@@ -469,18 +821,25 @@ private func asyncResponse(
     return .ok(.json(box.get()))
 }
 
+// iOSバージョン別処理
+
 extension View {
 
     @ViewBuilder
     func persistentSystemOverlaysHidden() -> some View {
 
         if #available(iOS 16.0, *) {
+
             self.persistentSystemOverlays(.hidden)
+
         } else {
+
             self
         }
     }
 }
+
+// Webリモコン
 
 private let webPage = """
 <!DOCTYPE html>
@@ -834,6 +1193,7 @@ button {
 }
 
 @media (max-height: 750px) {
+
     .artwork {
         max-width: 230px;
     }
@@ -879,12 +1239,17 @@ button {
 <div id="playerPage">
 
     <div class="artwork">
+
         <span id="placeholder">♫</span>
+
         <img id="cover" style="display:none">
+
     </div>
 
     <div id="title">再生していません</div>
+
     <div id="artist"></div>
+
     <div id="album"></div>
 
     <div class="seek">
@@ -896,8 +1261,11 @@ button {
                value="0">
 
         <div class="times">
+
             <span id="position">0:00</span>
+
             <span id="duration">0:00</span>
+
         </div>
 
     </div>
@@ -1031,7 +1399,9 @@ button {
 </div>
 
 <div class="footer">
-    MusicRemote v0.7
+
+    MusicRemote v0.8
+
 </div>
 
 </div>
@@ -1085,6 +1455,7 @@ let queueRequest = 0;
 
 let libraryPlaying = false;
 let queueBusy = false;
+let queueLoading = false;
 let currentPage = 'player';
 let selectedSong = null;
 let toastTimer = null;
@@ -1102,12 +1473,15 @@ const placeholder = $('placeholder');
 function toast(message) {
 
     $('toast').textContent = message;
+
     $('toast').style.display = 'block';
 
     clearTimeout(toastTimer);
 
     toastTimer = setTimeout(() => {
+
         $('toast').style.display = 'none';
+
     }, 1800);
 }
 
@@ -1127,11 +1501,13 @@ async function cmd(action) {
         setTimeout(update, 300);
 
     } catch(e) {
+
         toast('通信エラー');
     }
 }
 
 function togglePlay() {
+
     cmd(playing ? 'pause' : 'play');
 }
 
@@ -1143,6 +1519,7 @@ function formatTime(value) {
     );
 
     const min = Math.floor(value / 60);
+
     const sec = value % 60;
 
     return min + ':' +
@@ -1160,6 +1537,7 @@ function showVolume(value) {
 volume.oninput = function() {
 
     changingVolume = true;
+
     showVolume(volume.value);
 };
 
@@ -1168,10 +1546,12 @@ volume.onchange = async function() {
     await cmd('volume/' + volume.value);
 
     volumeLockUntil = Date.now() + 1500;
+
     changingVolume = false;
 };
 
 volume.onpointercancel = function() {
+
     changingVolume = false;
 };
 
@@ -1190,11 +1570,14 @@ seek.onchange = async function() {
     await cmd('seek/' + seek.value);
 
     setTimeout(() => {
+
         seeking = false;
+
     }, 500);
 };
 
 seek.onpointercancel = function() {
+
     seeking = false;
 };
 
@@ -1203,12 +1586,14 @@ seek.onpointercancel = function() {
 cover.onload = function() {
 
     cover.style.display = 'block';
+
     placeholder.style.display = 'none';
 };
 
 cover.onerror = function() {
 
     cover.style.display = 'none';
+
     placeholder.style.display = 'block';
 };
 
@@ -1232,7 +1617,9 @@ async function update() {
         const s = await response.json();
 
         $('title').textContent = s.title;
+
         $('artist').textContent = s.artist;
+
         $('album').textContent = s.album;
 
         playing = s.playing;
@@ -1246,6 +1633,7 @@ async function update() {
         if (!seeking) {
 
             seek.max = s.duration || 1;
+
             seek.value = s.position || 0;
 
             $('position').textContent =
@@ -1259,6 +1647,7 @@ async function update() {
             Date.now() >= volumeLockUntil) {
 
             volume.value = s.volume;
+
             showVolume(s.volume);
         }
 
@@ -1273,12 +1662,15 @@ async function update() {
         const repeat = $('repeat');
 
         if (s.repeat === 2) {
+
             repeat.textContent = '🔂 1曲';
 
         } else if (s.repeat === 3) {
+
             repeat.textContent = '🔁 全曲';
 
         } else {
+
             repeat.textContent = '🔁 OFF';
         }
 
@@ -1296,6 +1688,7 @@ async function update() {
             lastTrack = trackKey;
 
             cover.style.display = 'none';
+
             placeholder.style.display = 'block';
 
             cover.src =
@@ -1303,9 +1696,11 @@ async function update() {
         }
 
     } catch(e) {
+
         console.log(e);
 
     } finally {
+
         updating = false;
     }
 }
@@ -1334,9 +1729,11 @@ function selectPage(page) {
 function showPlayer() {
 
     libraryRequest++;
+
     searchRequest++;
 
     selectPage('player');
+
     update();
 }
 
@@ -1350,6 +1747,7 @@ function showSearch() {
 function showQueue() {
 
     libraryRequest++;
+
     searchRequest++;
 
     selectPage('queue');
@@ -1364,16 +1762,21 @@ function showQueue() {
 function addLibraryRow(title, subtitle, action) {
 
     const row = document.createElement('button');
+
     row.className = 'library-row';
 
     const name = document.createElement('span');
+
     name.textContent = title;
 
     const sub = document.createElement('span');
+
     sub.className = 'library-subtitle';
+
     sub.textContent = subtitle;
 
     row.appendChild(name);
+
     row.appendChild(sub);
 
     row.onclick = action;
@@ -1384,11 +1787,13 @@ function addLibraryRow(title, subtitle, action) {
 async function showLibrary() {
 
     const request = ++libraryRequest;
+
     searchRequest++;
 
     selectPage('library');
 
     $('playlistActions').style.display = 'none';
+
     $('backButton').style.display = 'none';
 
     $('libraryTitle').textContent =
@@ -1538,6 +1943,7 @@ async function libraryPlay(path) {
         if (result.success) {
 
             showPlayer();
+
             setTimeout(update, 700);
 
         } else {
@@ -1617,33 +2023,42 @@ async function searchMusic() {
     }
 }
 
-// 曲情報の表示
+// 曲情報表示
 
 function createSongRow(song) {
 
     const row = document.createElement('div');
+
     row.className = 'song-row';
 
     const image = document.createElement('img');
+
     image.className = 'song-cover';
+
     image.loading = 'lazy';
 
     if (song.artwork) {
+
         image.src = song.artwork;
     }
 
     image.onerror = function() {
+
         image.removeAttribute('src');
     };
 
     const info = document.createElement('div');
+
     info.className = 'song-info';
 
     const title = document.createElement('div');
+
     title.className = 'song-title';
+
     title.textContent = song.title;
 
     const artist = document.createElement('div');
+
     artist.className = 'song-artist';
 
     artist.textContent =
@@ -1651,9 +2066,11 @@ function createSongRow(song) {
         formatTime(song.duration);
 
     info.appendChild(title);
+
     info.appendChild(artist);
 
     row.appendChild(image);
+
     row.appendChild(info);
 
     return row;
@@ -1664,6 +2081,7 @@ function makeButton(label, action) {
     const button = document.createElement('button');
 
     button.textContent = label;
+
     button.onclick = action;
 
     return button;
@@ -1674,6 +2092,7 @@ function addSearchRow(song) {
     const row = createSongRow(song);
 
     const buttons = document.createElement('div');
+
     buttons.className = 'song-buttons';
 
     buttons.appendChild(
@@ -1688,6 +2107,7 @@ function addSearchRow(song) {
 
     buttons.appendChild(
         makeButton('•••', () => {
+
             openMenu(song);
         })
     );
@@ -1788,7 +2208,10 @@ async function addToQueue(song, next) {
 async function loadQueue() {
 
     if (currentPage !== 'queue' ||
-        queueBusy) return;
+        queueBusy ||
+        queueLoading) return;
+
+    queueLoading = true;
 
     const request = ++queueRequest;
 
@@ -1853,7 +2276,9 @@ async function loadQueue() {
             remove.style.color = '#fa2d55';
 
             buttons.appendChild(up);
+
             buttons.appendChild(down);
+
             buttons.appendChild(remove);
 
             row.appendChild(buttons);
@@ -1863,10 +2288,18 @@ async function loadQueue() {
 
     } catch(e) {
 
-        lastQueueSignature = null;
+        if (request === queueRequest &&
+            currentPage === 'queue') {
 
-        $('queueMessage').textContent =
-            'キューの取得に失敗しました';
+            lastQueueSignature = null;
+
+            $('queueMessage').textContent =
+                'キューの取得に失敗しました';
+        }
+
+    } finally {
+
+        queueLoading = false;
     }
 }
 
@@ -1877,6 +2310,7 @@ async function queueAction(path) {
     if (queueBusy) return false;
 
     queueBusy = true;
+
     queueRequest++;
 
     try {
@@ -1912,6 +2346,7 @@ async function queueAction(path) {
         lastQueueSignature = null;
 
         loadQueue();
+
         update();
     }
 }
@@ -1923,6 +2358,7 @@ async function removeQueue(id) {
     );
 
     if (success) {
+
         toast('削除しました');
     }
 }
@@ -1946,6 +2382,7 @@ async function clearQueue() {
     );
 
     if (success) {
+
         toast('キューをクリアしました');
     }
 }
@@ -1973,6 +2410,7 @@ setInterval(update, 1000);
 setInterval(() => {
 
     if (currentPage === 'queue') {
+
         loadQueue();
     }
 
