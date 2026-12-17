@@ -4,6 +4,11 @@ options:
   deploymentTarget:
     iOS: "15.0"
 
+packages:
+  Swifter:
+    url: https://github.com/httpswift/swifter.git
+    from: "1.5.0"
+
 targets:
   MusicRemote:
     type: application
@@ -12,6 +17,8 @@ targets:
       - path: MusicRemote
         excludes:
           - Info.plist
+    dependencies:
+      - package: Swifter
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mlivzef.musicremote
