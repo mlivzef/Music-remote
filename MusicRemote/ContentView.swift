@@ -1,37 +1,70 @@
 import SwiftUI
 import Swifter
 import MediaPlayer
+import UIKit
 
 struct ContentView: View {
     @State private var server = HttpServer()
     @State private var status = "停止中"
+    @State private var running = false
+    @State private var darkMode = false
+    @State private var oldBrightness: CGFloat = 0.5
 
     private let music = MusicController.shared
 
     var body: some View {
-        VStack(spacing: 24) {
-            Text("MusicRemote")
-                .font(.largeTitle)
-                .bold()
+        ZStack {
+            VStack(spacing: 24) {
+                Text("MusicRemote")
+                    .font(.largeTitle)
+                    .bold()
 
-            Text("Version 0.4")
-                .foregroundColor(.secondary)
+                Text("Version 0.4.1")
+                    .foregroundColor(.secondary)
 
-            Text(status)
+                Text(status)
 
-            Button("サーバー起動") {
-                startServer()
+                Button("サーバー起動") {
+                    startServer()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(running)
+
+                Button("サーバー停止") {
+                    server.stop()
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    running = false
+                    status = "停止中"
+                }
+                .buttonStyle(.bordered)
+                .disabled(!running)
+
+                Button("疑似消灯モード") {
+                    oldBrightness = UIScreen.main.brightness
+                    UIScreen.main.brightness = 0
+                    darkMode = true
+                }
+                .buttonStyle(.bordered)
+                .disabled(!running)
+
+                Text("消灯中は画面タップで復帰")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             }
-            .buttonStyle(.borderedProminent)
+            .padding()
+            .statusBar(hidden: darkMode)
 
-            Button("サーバー停止") {
-                server.stop()
-                UIApplication.shared.isIdleTimerDisabled = false
-                status = "停止中"
+            if darkMode {
+                Color.black
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        UIScreen.main.brightness = oldBrightness
+                        darkMode = false
+                    }
+                    .persistentSystemOverlaysHidden()
             }
-            .buttonStyle(.bordered)
         }
-        .padding()
     }
 
     func startServer() {
@@ -103,7 +136,7 @@ struct ContentView: View {
         server.POST["/seek/:seconds"] = { request in
             if let value = request.params[":seconds"],
                let seconds = Double(value) {
-                DispatchQueue.main.async {
+                DispatchQueue.main.sync {
                     music.seek(seconds)
                 }
             }
@@ -113,7 +146,7 @@ struct ContentView: View {
         server.POST["/volume/:value"] = { request in
             if let value = request.params[":value"],
                let volume = Float(value) {
-                DispatchQueue.main.async {
+                DispatchQueue.main.sync {
                     music.setVolume(volume)
                 }
             }
@@ -123,9 +156,21 @@ struct ContentView: View {
         do {
             try server.start(8080, forceIPv4: true)
             UIApplication.shared.isIdleTimerDisabled = true
+            running = true
             status = "サーバー起動中 :8080"
         } catch {
             status = "起動失敗: \(error)"
+        }
+    }
+}
+
+extension View {
+    @ViewBuilder
+    func persistentSystemOverlaysHidden() -> some View {
+        if #available(iOS 16.0, *) {
+            self.persistentSystemOverlays(.hidden)
+        } else {
+            self
         }
     }
 }
@@ -150,65 +195,69 @@ body {
     color: white;
     font-family: -apple-system, sans-serif;
     margin: 0;
-    padding: 24px;
+    padding: 20px;
 }
 
 .container {
-    max-width: 400px;
+    max-width: 380px;
     margin: auto;
 }
 
 .header {
     text-align: center;
     color: #999;
-    font-size: 13px;
+    font-size: 12px;
     letter-spacing: 2px;
-    margin-bottom: 24px;
+    margin-bottom: 18px;
 }
 
 .artwork {
     width: 100%;
+    max-width: 300px;
     aspect-ratio: 1;
+    margin: auto;
     background: #292929;
-    border-radius: 16px;
+    border-radius: 14px;
     overflow: hidden;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 100px;
-    box-shadow: 0 15px 40px #0008;
+    font-size: 80px;
+    box-shadow: 0 12px 30px #0008;
 }
 
 .artwork img {
     width: 100%;
     height: 100%;
-    object-fit: cover;
+    object-fit: contain;
 }
 
 #title {
-    font-size: 24px;
+    font-size: 23px;
     font-weight: bold;
-    margin-top: 28px;
+    margin-top: 22px;
+    overflow-wrap: anywhere;
 }
 
 #artist {
     color: #aaa;
-    margin-top: 6px;
+    margin-top: 5px;
 }
 
 #album {
     color: #777;
     font-size: 13px;
-    margin-top: 5px;
+    margin-top: 4px;
 }
 
 input[type=range] {
     width: 100%;
     accent-color: #fa2d55;
+    margin: 0;
 }
 
 .seek {
-    margin-top: 25px;
+    margin-top: 22px;
 }
 
 .times {
@@ -216,13 +265,14 @@ input[type=range] {
     justify-content: space-between;
     color: #aaa;
     font-size: 12px;
+    margin-top: 6px;
 }
 
 .controls {
     display: flex;
     justify-content: space-around;
     align-items: center;
-    margin: 30px 0;
+    margin: 20px 0;
 }
 
 button {
@@ -245,13 +295,20 @@ button {
 .volume {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin: 25px 0;
+    gap: 10px;
+    margin: 20px 0 8px;
+}
+
+#volumePercent {
+    text-align: center;
+    color: #aaa;
+    font-size: 13px;
 }
 
 .modes {
     display: flex;
     justify-content: space-around;
+    margin-top: 12px;
 }
 
 .modes button {
@@ -262,7 +319,13 @@ button {
     text-align: center;
     color: #666;
     font-size: 12px;
-    margin-top: 30px;
+    margin-top: 20px;
+}
+
+@media (max-height: 750px) {
+    .artwork {
+        max-width: 230px;
+    }
 }
 </style>
 </head>
@@ -300,10 +363,14 @@ button {
 
 <div class="volume">
     <span>🔈</span>
+
     <input type="range" id="volume"
            min="0" max="1" step="0.01" value="0.5">
+
     <span>🔊</span>
 </div>
+
+<div id="volumePercent">50%</div>
 
 <div class="modes">
     <button id="shuffle"
@@ -317,7 +384,7 @@ button {
     </button>
 </div>
 
-<div class="footer">MusicRemote v0.4</div>
+<div class="footer">MusicRemote v0.4.1</div>
 
 </div>
 
@@ -326,17 +393,25 @@ let playing = false;
 let lastTrack = null;
 let seeking = false;
 let changingVolume = false;
+let volumeLockUntil = 0;
+let updating = false;
 
 const seek = document.getElementById('seek');
 const volume = document.getElementById('volume');
 const cover = document.getElementById('cover');
 const placeholder = document.getElementById('placeholder');
 
+function showVolume(value) {
+    document.getElementById('volumePercent').textContent =
+        Math.round(Number(value) * 100) + '%';
+}
+
 async function cmd(action) {
     try {
         await fetch('/' + action, {
             method: 'POST'
         });
+
         setTimeout(update, 300);
     } catch(e) {
         console.log(e);
@@ -348,7 +423,7 @@ function togglePlay() {
 }
 
 function formatTime(value) {
-    value = Math.floor(value || 0);
+    value = Math.max(0, Math.floor(value || 0));
 
     const min = Math.floor(value / 60);
     const sec = value % 60;
@@ -373,14 +448,24 @@ seek.onchange = async function() {
 
 volume.oninput = function() {
     changingVolume = true;
+    showVolume(volume.value);
 };
 
 volume.onchange = async function() {
+    changingVolume = true;
+
     await cmd('volume/' + volume.value);
 
-    setTimeout(() => {
-        changingVolume = false;
-    }, 500);
+    volumeLockUntil = Date.now() + 1500;
+    changingVolume = false;
+};
+
+volume.onpointercancel = function() {
+    changingVolume = false;
+};
+
+seek.onpointercancel = function() {
+    seeking = false;
 };
 
 cover.onload = function() {
@@ -394,6 +479,10 @@ cover.onerror = function() {
 };
 
 async function update() {
+    if (updating) return;
+
+    updating = true;
+
     try {
         const response = await fetch('/status', {
             cache: 'no-store'
@@ -426,8 +515,11 @@ async function update() {
         document.getElementById('duration').textContent =
             formatTime(s.duration);
 
-        if (!changingVolume) {
+        if (!changingVolume &&
+            Date.now() >= volumeLockUntil) {
+
             volume.value = s.volume;
+            showVolume(s.volume);
         }
 
         const shuffle =
@@ -460,11 +552,15 @@ async function update() {
         if (lastTrack !== trackKey) {
             lastTrack = trackKey;
 
+            cover.style.display = 'none';
+            placeholder.style.display = 'block';
             cover.src = '/artwork?t=' + Date.now();
         }
 
     } catch(e) {
         console.log(e);
+    } finally {
+        updating = false;
     }
 }
 
