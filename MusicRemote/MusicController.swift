@@ -7,13 +7,21 @@ final class MusicController {
 
     static let shared = MusicController()
 
-    private let player =
-        MPMusicPlayerController.systemMusicPlayer
-
+    private let player = MPMusicPlayerController.systemMusicPlayer
     private let volumeView = MPVolumeView(frame: .zero)
+    private let audioSession = AVAudioSession.sharedInstance()
 
     private let queue = QueueController.shared
     private let catalog = CatalogController.shared
+
+    // 音量管理
+
+    private var currentVolume: Float = 0.5
+    private var volumeObserver: NSKeyValueObservation?
+    private var volumeTimer: Timer?
+    private var volumeLockUntil = Date.distantPast
+
+    // キュー管理
 
     private var queueTimer: Timer?
     private var queueTransitioning = false
@@ -24,100 +32,84 @@ final class MusicController {
     private var lastTrackID: UInt64 = 0
     private var wasPlaying = false
 
-    // 再生状態
+    private init() {
 
-    func status() -> [String: Any] {
-
-        let item = player.nowPlayingItem
-        let position = player.currentPlaybackTime
-
-        return [
-            "title": item?.title ?? "再生していません",
-            "artist": item?.artist ?? "",
-            "album": item?.albumTitle ?? "",
-            "duration": item?.playbackDuration ?? 0,
-            "position": position.isFinite ? position : 0,
-            "playing": player.playbackState == .playing,
-            "shuffle": player.shuffleMode == .songs,
-            "repeat": player.repeatMode.rawValue,
-            "volume": AVAudioSession.sharedInstance().outputVolume,
-            "trackId": String(item?.persistentID ?? 0),
-            "queueCount": queue.count()
-        ]
+        currentVolume = audioSession.outputVolume
     }
 
-    // 基本操作
+    // MARK: - 音量監視
 
-    func play() {
+    private func startVolumeMonitor() {
 
-        manualPause = false
-        player.play()
-    }
+        stopVolumeMonitor()
 
-    func pause() {
+        do {
 
-        manualPause = true
-        player.pause()
-    }
+            try audioSession.setActive(true)
 
-    func next() {
+        } catch {
 
-        manualPause = false
+            print("AudioSession error:",
+                  error.localizedDescription)
+        }
 
-        if queue.count() > 0 {
-            playNextQueuedTrack()
-        } else {
-            player.skipToNextItem()
+        currentVolume = audioSession.outputVolume
+
+        volumeObserver = audioSession.observe(
+            \.outputVolume,
+            options: [.new]
+        ) { [weak self] _, change in
+
+            guard let value = change.newValue else {
+                return
+            }
+
+            DispatchQueue.main.async {
+
+                guard let self = self else {
+                    return
+                }
+
+                self.currentVolume = value
+            }
+        }
+
+        volumeTimer = Timer.scheduledTimer(
+            withTimeInterval: 0.5,
+            repeats: true
+        ) { [weak self] _ in
+
+            self?.refreshVolume()
         }
     }
 
-    func previous() {
+    private func stopVolumeMonitor() {
 
-        manualPause = false
-        player.skipToPreviousItem()
+        volumeObserver?.invalidate()
+        volumeObserver = nil
+
+        volumeTimer?.invalidate()
+        volumeTimer = nil
     }
 
-    // シーク
+    private func refreshVolume() {
 
-    func seek(_ seconds: Double) {
-
-        guard seconds.isFinite,
-              let item = player.nowPlayingItem else {
+        guard Date() >= volumeLockUntil else {
             return
         }
 
-        player.currentPlaybackTime =
-            min(max(seconds, 0), item.playbackDuration)
-    }
+        let actualVolume = audioSession.outputVolume
 
-    // シャッフル
+        if actualVolume.isFinite {
 
-    func toggleShuffle() {
-
-        player.shuffleMode =
-            player.shuffleMode == .songs
-            ? .off
-            : .songs
-    }
-
-    // リピート
-
-    func toggleRepeat() {
-
-        switch player.repeatMode {
-
-        case .all:
-            player.repeatMode = .one
-
-        case .one:
-            player.repeatMode = .none
-
-        default:
-            player.repeatMode = .all
+            currentVolume = min(
+                max(actualVolume, 0),
+                1
+            )
         }
     }
 
-    // 音量
+    // MARK: - 音量変更
 
     func setVolume(_ value: Float) {
 
@@ -127,22 +119,160 @@ final class MusicController {
 
         let volume = min(max(value, 0), 1)
 
-        if let slider = volumeView.subviews
+        guard let slider = volumeView.subviews
             .compactMap({ $0 as? UISlider })
-            .first {
+            .first else {
 
-            slider.setValue(
-                volume,
-                animated: false
-            )
+            print("Volume slider not found")
 
-            slider.sendActions(
-                for: .valueChanged
-            )
+            return
+        }
+
+        currentVolume = volume
+
+        volumeLockUntil = Date()
+            .addingTimeInterval(1.5)
+
+        slider.setValue(
+            volume,
+            animated: false
+        )
+
+        slider.sendActions(
+            for: .valueChanged
+        )
+
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 1.6
+        ) { [weak self] in
+
+            self?.refreshVolume()
         }
     }
 
-    // ジャケット画像
+    // MARK: - 再生状態
+
+    func status() -> [String: Any] {
+
+        let item = player.nowPlayingItem
+
+        let position = player.currentPlaybackTime
+
+        return [
+
+            "title": item?.title
+                ?? "再生していません",
+
+            "artist": item?.artist ?? "",
+
+            "album": item?.albumTitle ?? "",
+
+            "duration": item?.playbackDuration ?? 0,
+
+            "position": position.isFinite
+                ? position
+                : 0,
+
+            "playing": player.playbackState == .playing,
+
+            "shuffle": player.shuffleMode == .songs,
+
+            "repeat": player.repeatMode.rawValue,
+
+            "volume": currentVolume,
+
+            "trackId": String(
+                item?.persistentID ?? 0
+            ),
+
+            "queueCount": queue.count()
+        ]
+    }
+
+    // MARK: - 基本操作
+
+    func play() {
+
+        manualPause = false
+
+        player.play()
+    }
+
+    func pause() {
+
+        manualPause = true
+
+        player.pause()
+    }
+
+    func next() {
+
+        manualPause = false
+
+        if queue.count() > 0 {
+
+            playNextQueuedTrack()
+
+        } else {
+
+            player.skipToNextItem()
+        }
+    }
+
+    func previous() {
+
+        manualPause = false
+
+        player.skipToPreviousItem()
+    }
+
+    // MARK: - シーク
+
+    func seek(_ seconds: Double) {
+
+        guard seconds.isFinite,
+              let item = player.nowPlayingItem else {
+
+            return
+        }
+
+        player.currentPlaybackTime = min(
+            max(seconds, 0),
+            item.playbackDuration
+        )
+    }
+
+    // MARK: - シャッフル
+
+    func toggleShuffle() {
+
+        player.shuffleMode =
+            player.shuffleMode == .songs
+            ? .off
+            : .songs
+    }
+
+    // MARK: - リピート
+
+    func toggleRepeat() {
+
+        switch player.repeatMode {
+
+        case .all:
+
+            player.repeatMode = .one
+
+        case .one:
+
+            player.repeatMode = .none
+
+        default:
+
+            player.repeatMode = .all
+        }
+    }
+
+    // MARK: - ジャケット画像
 
     func artwork() -> Data? {
 
@@ -154,6 +284,7 @@ final class MusicController {
                     height: 500
                 )
               ) else {
+
             return nil
         }
 
@@ -162,7 +293,7 @@ final class MusicController {
         )
     }
 
-    // プレイリスト取得
+    // MARK: - プレイリスト
 
     private func allPlaylists() -> [MPMediaPlaylist] {
 
@@ -179,6 +310,7 @@ final class MusicController {
     ) -> MPMediaPlaylist? {
 
         return allPlaylists().first {
+
             String($0.persistentID) == id
         }
     }
@@ -189,13 +321,14 @@ final class MusicController {
 
             [
                 "id": String(playlist.persistentID),
-                "name": playlist.name ?? "名称未設定",
+
+                "name": playlist.name
+                    ?? "名称未設定",
+
                 "count": playlist.items.count
             ]
         }
     }
-
-    // プレイリスト内の曲
 
     func playlistTracks(
         _ id: String
@@ -210,25 +343,34 @@ final class MusicController {
 
             [
                 "id": String(item.persistentID),
+
                 "index": index,
-                "title": item.title ?? "不明な曲",
+
+                "title": item.title
+                    ?? "不明な曲",
+
                 "artist": item.artist ?? "",
+
                 "album": item.albumTitle ?? "",
+
                 "duration": item.playbackDuration
             ]
         }
     }
 
-    // プレイリスト再生
+    // MARK: - プレイリスト再生
 
     @discardableResult
+
     func playPlaylist(
         _ id: String,
         shuffle: Bool = false
     ) -> Bool {
 
         guard let playlist = findPlaylist(id),
+
               !playlist.items.isEmpty else {
+
             return false
         }
 
@@ -248,9 +390,10 @@ final class MusicController {
         return true
     }
 
-    // プレイリスト内の曲を指定
+    // MARK: - 曲指定再生
 
     @discardableResult
+
     func playTrack(
         playlistId: String,
         index: Int
@@ -259,6 +402,7 @@ final class MusicController {
         guard let playlist = findPlaylist(playlistId),
 
               playlist.items.indices.contains(index) else {
+
             return false
         }
 
@@ -286,13 +430,15 @@ final class MusicController {
         return true
     }
 
-    // キュー監視開始
+    // MARK: - キュー監視開始
 
     func startQueueMonitor() {
 
         stopQueueMonitor()
 
         resetPlaybackTracking()
+
+        startVolumeMonitor()
 
         queueTimer = Timer.scheduledTimer(
             withTimeInterval: 0.5,
@@ -303,25 +449,31 @@ final class MusicController {
         }
     }
 
-    // キュー監視停止
+    // MARK: - キュー監視停止
 
     func stopQueueMonitor() {
 
         queueTimer?.invalidate()
+
         queueTimer = nil
+
+        stopVolumeMonitor()
     }
 
-    // 再生状態の記録をリセット
+    // MARK: - 再生情報リセット
 
     private func resetPlaybackTracking() {
 
         lastPosition = 0
+
         lastDuration = 0
+
         lastTrackID = 0
+
         wasPlaying = false
     }
 
-    // 曲の終了を監視
+    // MARK: - キュー監視
 
     private func checkQueue() {
 
@@ -333,10 +485,12 @@ final class MusicController {
 
         let trackID = item?.persistentID ?? 0
 
-        let rawPosition = player.currentPlaybackTime
+        let rawPosition =
+            player.currentPlaybackTime
 
-        let position =
-            rawPosition.isFinite ? rawPosition : 0
+        let position = rawPosition.isFinite
+            ? rawPosition
+            : 0
 
         let duration =
             item?.playbackDuration ?? 0
@@ -362,10 +516,18 @@ final class MusicController {
             position < 1.5
 
         if queue.count() > 0 &&
-           !manualPause &&
-           player.repeatMode != .one &&
-           nearEnd &&
-           (trackChanged || playbackStopped || restarted) {
+
+            !manualPause &&
+
+            player.repeatMode != .one &&
+
+            nearEnd &&
+
+            (
+                trackChanged ||
+                playbackStopped ||
+                restarted
+            ) {
 
             playNextQueuedTrack()
 
@@ -373,22 +535,27 @@ final class MusicController {
         }
 
         lastPosition = position
+
         lastDuration = duration
+
         lastTrackID = trackID
+
         wasPlaying = playing
     }
 
-    // キューの先頭を再生
+    // MARK: - キュー再生
 
     func playNextQueuedTrack() {
 
         guard !queueTransitioning,
 
               let track = queue.peekNext() else {
+
             return
         }
 
         queueTransitioning = true
+
         manualPause = false
 
         Task { @MainActor in
