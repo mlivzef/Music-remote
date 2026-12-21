@@ -51,7 +51,7 @@ struct ContentView: View {
                         .font(.largeTitle)
                         .bold()
 
-                    Text("Version 0.9.3")
+                    Text("Version 0.9.4")
                         .foregroundColor(.secondary)
 
                     HStack {
@@ -144,7 +144,7 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text("MusicRemote Server v0.8")
+                    Text("MusicRemote Server v0.9.4")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .padding(.top, 8)
@@ -408,7 +408,7 @@ struct ContentView: View {
 
             return .ok(.json([
                 "name": "MusicRemote",
-                "version": "0.8",
+                "version": "0.9.4",
                 "port": 8080,
                 "platform": "iOS"
             ] as [String: Any]))
@@ -577,20 +577,40 @@ struct ContentView: View {
             ]))
         }
 
-        // 楽曲検索
+        // 楽曲検索（GET互換・JSON POST対応）
 
-        server["/search"] = { request in
-
-            let keyword = request.queryParams
+        server.GET["/search"] = { request in
+            let raw = request.queryParams
                 .first(where: { $0.0 == "q" })?.1 ?? ""
+            let keyword = raw.removingPercentEncoding ?? raw
 
             return asyncResponse {
-
-                let songs =
-                    try await catalog.search(keyword)
-
+                let songs = try await catalog.search(keyword)
                 return [
                     "success": true,
+                    "received": raw,
+                    "keyword": keyword,
+                    "songs": songs
+                ]
+            }
+        }
+
+        server.POST["/search"] = { request in
+            guard let json = (try? JSONSerialization.jsonObject(
+                with: Data(request.body)
+            )) as? [String: Any],
+                let keyword = json["q"] as? String else {
+                return .ok(.json([
+                    "success": false,
+                    "error": "検索ワードを受信できませんでした"
+                ] as [String: Any]))
+            }
+
+            return asyncResponse {
+                let songs = try await catalog.search(keyword)
+                return [
+                    "success": true,
+                    "keyword": keyword,
                     "songs": songs
                 ]
             }
@@ -1400,7 +1420,7 @@ button {
 
 <div class="footer">
 
-    MusicRemote v0.8
+    MusicRemote v0.9.4
 
 </div>
 
@@ -1985,9 +2005,13 @@ async function searchMusic() {
     try {
 
         const response = await fetch(
-            '/search?q=' +
-                encodeURIComponent(keyword),
-            { cache: 'no-store' }
+            '/search',
+            {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ q: keyword }),
+                cache: 'no-store'
+            }
         );
 
         if (!response.ok) throw new Error();
