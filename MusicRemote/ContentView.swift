@@ -51,7 +51,7 @@ struct ContentView: View {
                         .font(.largeTitle)
                         .bold()
 
-                    Text("Version 0.9.2")
+                    Text("Version 0.9.3")
                         .foregroundColor(.secondary)
 
                     HStack {
