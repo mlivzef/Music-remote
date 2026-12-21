@@ -14,14 +14,15 @@ final class MusicController {
     private let queue = QueueController.shared
     private let catalog = CatalogController.shared
 
-    // 音量管理
+    // MARK: - 音量管理
 
     private var currentVolume: Float = 0.5
+    private var lastSystemVolume: Float = 0.5
     private var volumeObserver: NSKeyValueObservation?
     private var volumeTimer: Timer?
     private var volumeLockUntil = Date.distantPast
 
-    // キュー管理
+    // MARK: - キュー管理
 
     private var queueTimer: Timer?
     private var queueTransitioning = false
@@ -33,8 +34,17 @@ final class MusicController {
     private var wasPlaying = false
 
     private init() {
-
         currentVolume = audioSession.outputVolume
+        lastSystemVolume = currentVolume
+    }
+
+    // MARK: - 音量スライダー取得
+
+    private func getVolumeSlider() -> UISlider? {
+
+        return volumeView.subviews
+            .compactMap { $0 as? UISlider }
+            .first
     }
 
     // MARK: - 音量監視
@@ -43,17 +53,9 @@ final class MusicController {
 
         stopVolumeMonitor()
 
-        do {
-
-            try audioSession.setActive(true)
-
-        } catch {
-
-            print("AudioSession error:",
-                  error.localizedDescription)
-        }
-
         currentVolume = audioSession.outputVolume
+        lastSystemVolume = currentVolume
+        volumeLockUntil = Date.distantPast
 
         volumeObserver = audioSession.observe(
             \.outputVolume,
@@ -65,12 +67,7 @@ final class MusicController {
             }
 
             DispatchQueue.main.async {
-
-                guard let self = self else {
-                    return
-                }
-
-                self.currentVolume = value
+                self?.handleSystemVolume(value)
             }
         }
 
@@ -79,7 +76,13 @@ final class MusicController {
             repeats: true
         ) { [weak self] _ in
 
-            self?.refreshVolume()
+            guard let self = self else {
+                return
+            }
+
+            self.handleSystemVolume(
+                self.audioSession.outputVolume
+            )
         }
     }
 
@@ -92,24 +95,33 @@ final class MusicController {
         volumeTimer = nil
     }
 
-    private func refreshVolume() {
+    // MARK: - システム音量変更検出
+
+    private func handleSystemVolume(_ value: Float) {
+
+        guard value.isFinite else {
+            return
+        }
+
+        let volume = min(max(value, 0), 1)
+
+        let changed =
+            abs(volume - lastSystemVolume) > 0.001
+
+        lastSystemVolume = volume
+
+        guard changed else {
+            return
+        }
 
         guard Date() >= volumeLockUntil else {
             return
         }
 
-        let actualVolume = audioSession.outputVolume
-
-        if actualVolume.isFinite {
-
-            currentVolume = min(
-                max(actualVolume, 0),
-                1
-            )
-        }
+        currentVolume = volume
     }
 
-    // MARK: - 音量変更
+    // MARK: - 遠隔音量変更
 
     func setVolume(_ value: Float) {
 
@@ -119,19 +131,18 @@ final class MusicController {
 
         let volume = min(max(value, 0), 1)
 
-        guard let slider = volumeView.subviews
-            .compactMap({ $0 as? UISlider })
-            .first else {
+        guard let slider = getVolumeSlider() else {
 
             print("Volume slider not found")
-
             return
         }
 
-        currentVolume = volume
+        lastSystemVolume = audioSession.outputVolume
 
         volumeLockUntil = Date()
-            .addingTimeInterval(1.5)
+            .addingTimeInterval(2.0)
+
+        currentVolume = volume
 
         slider.setValue(
             volume,
@@ -142,12 +153,7 @@ final class MusicController {
             for: .valueChanged
         )
 
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + 1.6
-        ) { [weak self] in
-
-            self?.refreshVolume()
-        }
+        currentVolume = slider.value
     }
 
     // MARK: - 再生状態
@@ -155,11 +161,9 @@ final class MusicController {
     func status() -> [String: Any] {
 
         let item = player.nowPlayingItem
-
         let position = player.currentPlaybackTime
 
         return [
-
             "title": item?.title
                 ?? "再生していません",
 
@@ -170,20 +174,21 @@ final class MusicController {
             "duration": item?.playbackDuration ?? 0,
 
             "position": position.isFinite
-                ? position
-                : 0,
+                ? position : 0,
 
-            "playing": player.playbackState == .playing,
+            "playing":
+                player.playbackState == .playing,
 
-            "shuffle": player.shuffleMode == .songs,
+            "shuffle":
+                player.shuffleMode == .songs,
 
-            "repeat": player.repeatMode.rawValue,
+            "repeat":
+                player.repeatMode.rawValue,
 
             "volume": currentVolume,
 
-            "trackId": String(
-                item?.persistentID ?? 0
-            ),
+            "trackId":
+                String(item?.persistentID ?? 0),
 
             "queueCount": queue.count()
         ]
@@ -192,16 +197,12 @@ final class MusicController {
     // MARK: - 基本操作
 
     func play() {
-
         manualPause = false
-
         player.play()
     }
 
     func pause() {
-
         manualPause = true
-
         player.pause()
     }
 
@@ -210,11 +211,8 @@ final class MusicController {
         manualPause = false
 
         if queue.count() > 0 {
-
             playNextQueuedTrack()
-
         } else {
-
             player.skipToNextItem()
         }
     }
@@ -222,7 +220,6 @@ final class MusicController {
     func previous() {
 
         manualPause = false
-
         player.skipToPreviousItem()
     }
 
@@ -232,7 +229,6 @@ final class MusicController {
 
         guard seconds.isFinite,
               let item = player.nowPlayingItem else {
-
             return
         }
 
@@ -259,15 +255,12 @@ final class MusicController {
         switch player.repeatMode {
 
         case .all:
-
             player.repeatMode = .one
 
         case .one:
-
             player.repeatMode = .none
 
         default:
-
             player.repeatMode = .all
         }
     }
@@ -276,7 +269,8 @@ final class MusicController {
 
     func artwork() -> Data? {
 
-        guard let artwork = player.nowPlayingItem?.artwork,
+        guard let artwork =
+                player.nowPlayingItem?.artwork,
 
               let image = artwork.image(
                 at: CGSize(
@@ -284,7 +278,6 @@ final class MusicController {
                     height: 500
                 )
               ) else {
-
             return nil
         }
 
@@ -310,7 +303,6 @@ final class MusicController {
     ) -> MPMediaPlaylist? {
 
         return allPlaylists().first {
-
             String($0.persistentID) == id
         }
     }
@@ -361,16 +353,13 @@ final class MusicController {
     // MARK: - プレイリスト再生
 
     @discardableResult
-
     func playPlaylist(
         _ id: String,
         shuffle: Bool = false
     ) -> Bool {
 
         guard let playlist = findPlaylist(id),
-
               !playlist.items.isEmpty else {
-
             return false
         }
 
@@ -393,16 +382,16 @@ final class MusicController {
     // MARK: - 曲指定再生
 
     @discardableResult
-
     func playTrack(
         playlistId: String,
         index: Int
     ) -> Bool {
 
-        guard let playlist = findPlaylist(playlistId),
+        guard let playlist =
+                findPlaylist(playlistId),
 
-              playlist.items.indices.contains(index) else {
-
+              playlist.items.indices.contains(index)
+        else {
             return false
         }
 
@@ -422,9 +411,7 @@ final class MusicController {
         descriptor.startItem = items[index]
 
         player.setQueue(with: descriptor)
-
         player.shuffleMode = .off
-
         player.play()
 
         return true
@@ -435,9 +422,7 @@ final class MusicController {
     func startQueueMonitor() {
 
         stopQueueMonitor()
-
         resetPlaybackTracking()
-
         startVolumeMonitor()
 
         queueTimer = Timer.scheduledTimer(
@@ -454,22 +439,16 @@ final class MusicController {
     func stopQueueMonitor() {
 
         queueTimer?.invalidate()
-
         queueTimer = nil
 
         stopVolumeMonitor()
     }
 
-    // MARK: - 再生情報リセット
-
     private func resetPlaybackTracking() {
 
         lastPosition = 0
-
         lastDuration = 0
-
         lastTrackID = 0
-
         wasPlaying = false
     }
 
@@ -489,8 +468,7 @@ final class MusicController {
             player.currentPlaybackTime
 
         let position = rawPosition.isFinite
-            ? rawPosition
-            : 0
+            ? rawPosition : 0
 
         let duration =
             item?.playbackDuration ?? 0
@@ -516,13 +494,9 @@ final class MusicController {
             position < 1.5
 
         if queue.count() > 0 &&
-
             !manualPause &&
-
             player.repeatMode != .one &&
-
             nearEnd &&
-
             (
                 trackChanged ||
                 playbackStopped ||
@@ -530,16 +504,12 @@ final class MusicController {
             ) {
 
             playNextQueuedTrack()
-
             return
         }
 
         lastPosition = position
-
         lastDuration = duration
-
         lastTrackID = trackID
-
         wasPlaying = playing
     }
 
@@ -548,14 +518,11 @@ final class MusicController {
     func playNextQueuedTrack() {
 
         guard !queueTransitioning,
-
               let track = queue.peekNext() else {
-
             return
         }
 
         queueTransitioning = true
-
         manualPause = false
 
         Task { @MainActor in
@@ -563,7 +530,6 @@ final class MusicController {
             defer {
 
                 queueTransitioning = false
-
                 resetPlaybackTracking()
             }
 
