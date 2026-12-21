@@ -13,12 +13,15 @@ targets:
   MusicRemote:
     type: application
     platform: iOS
+
     sources:
       - path: MusicRemote
         excludes:
           - Info.plist
+
     dependencies:
       - package: Swifter
+
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mlivzef.musicremote
@@ -27,3 +30,4 @@ targets:
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
