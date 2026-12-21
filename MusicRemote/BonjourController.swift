@@ -28,7 +28,7 @@ final class BonjourController: NSObject, NetServiceDelegate {
         newService.delegate = self
 
         let information: [String: Data] = [
-            "version": Data("0.8".utf8),
+            "version": Data("0.9.2".utf8),
             "device": Data("iPhone".utf8),
             "path": Data("/".utf8)
         ]
