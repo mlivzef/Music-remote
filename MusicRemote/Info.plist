@@ -17,11 +17,8 @@
         <string>_musicremote._tcp</string>
     </array>
 
-    <key>UILaunchScreen</key>
-    <dict>
-        <key>UIImageName</key>
-        <string>MusicRemoteLogo</string>
-    </dict>
+    <key>UILaunchStoryboardName</key>
+    <string>LaunchScreen</string>
 
 </dict>
 </plist>
