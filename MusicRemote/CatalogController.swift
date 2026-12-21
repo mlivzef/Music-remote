@@ -9,22 +9,20 @@ final class CatalogController {
     // MARK: - Apple Music認証
 
     func authorize() async -> Bool {
-
         let status = await MusicAuthorization.request()
-
         return status == .authorized
     }
 
-    // MARK: - 検索データ
+    // MARK: - APIデータ
 
     private struct SearchResponse: Decodable {
-
         let resultCount: Int
         let results: [Track]
     }
 
     private struct Track: Decodable {
-
+        let wrapperType: String?
+        let artistId: Int64?
         let trackId: Int64?
         let trackName: String?
         let artistName: String?
@@ -46,92 +44,47 @@ final class CatalogController {
             ],
             locale: Locale(identifier: "ja_JP")
         )
+        .applyingTransform(
+            .hiraganaToKatakana,
+            reverse: false
+        )?
         .components(
             separatedBy: CharacterSet.alphanumerics.inverted
         )
-        .joined()
+        .joined() ?? text.lowercased()
     }
 
-    // MARK: - API検索
+    // MARK: - API通信
 
-    private func fetchTracks(
-        keyword: String,
-        attribute: String? = nil,
-        limit: Int = 100
+    private func request(
+        endpoint: String,
+        parameters: [URLQueryItem]
     ) async throws -> [Track] {
 
         var components = URLComponents(
-            string: "https://itunes.apple.com/search"
+            string: "https://itunes.apple.com/\(endpoint)"
         )!
 
-        var items = [
-
-            URLQueryItem(
-                name: "term",
-                value: keyword
-            ),
-
-            URLQueryItem(
-                name: "country",
-                value: "JP"
-            ),
-
-            URLQueryItem(
-                name: "media",
-                value: "music"
-            ),
-
-            URLQueryItem(
-                name: "entity",
-                value: "song"
-            ),
-
-            URLQueryItem(
-                name: "limit",
-                value: String(limit)
-            ),
-
-            URLQueryItem(
-                name: "lang",
-                value: "ja_jp"
-            )
+        components.queryItems = parameters + [
+            URLQueryItem(name: "country", value: "JP"),
+            URLQueryItem(name: "lang", value: "ja_jp")
         ]
 
-        if let attribute = attribute {
-
-            items.append(
-                URLQueryItem(
-                    name: "attribute",
-                    value: attribute
-                )
-            )
-        }
-
-        components.queryItems = items
-
         guard let url = components.url else {
-
-            throw makeError(
-                "検索URLの作成に失敗しました"
-            )
+            throw makeError("URLの作成に失敗しました")
         }
 
         var request = URLRequest(url: url)
-
-        request.timeoutInterval = 15
+        request.timeoutInterval = 10
 
         let (data, response) =
             try await URLSession.shared.data(for: request)
 
         guard let http = response as? HTTPURLResponse else {
-
-            throw makeError(
-                "サーバーから応答がありません"
-            )
+            throw makeError("サーバーから応答がありません")
         }
 
         guard http.statusCode == 200 else {
-
             throw makeError(
                 "検索エラー HTTP \(http.statusCode)"
             )
@@ -145,11 +98,66 @@ final class CatalogController {
         return decoded.results
     }
 
-    // MARK: - 検索スコア
+    // MARK: - 通常楽曲検索
+
+    private func searchSongs(
+        _ keyword: String
+    ) async throws -> [Track] {
+
+        return try await request(
+            endpoint: "search",
+            parameters: [
+                URLQueryItem(name: "term", value: keyword),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "200")
+            ]
+        )
+    }
+
+    // MARK: - アーティスト検索
+
+    private func searchArtists(
+        _ keyword: String
+    ) async throws -> [Track] {
+
+        return try await request(
+            endpoint: "search",
+            parameters: [
+                URLQueryItem(name: "term", value: keyword),
+                URLQueryItem(name: "media", value: "music"),
+                URLQueryItem(name: "entity", value: "musicArtist"),
+                URLQueryItem(name: "attribute", value: "artistTerm"),
+                URLQueryItem(name: "limit", value: "20")
+            ]
+        )
+    }
+
+    // MARK: - アーティストIDから楽曲取得
+
+    private func lookupArtistSongs(
+        _ artistID: Int64
+    ) async throws -> [Track] {
+
+        return try await request(
+            endpoint: "lookup",
+            parameters: [
+                URLQueryItem(
+                    name: "id",
+                    value: String(artistID)
+                ),
+                URLQueryItem(name: "entity", value: "song"),
+                URLQueryItem(name: "limit", value: "200")
+            ]
+        )
+    }
+
+    // MARK: - 関連度判定
 
     private func score(
-        track: Track,
-        keyword: String
+        _ track: Track,
+        keyword: String,
+        artistIDs: Set<Int64>
     ) -> Int {
 
         let query = normalize(keyword)
@@ -158,72 +166,56 @@ final class CatalogController {
             return 0
         }
 
-        let title = normalize(
-            track.trackName ?? ""
-        )
+        let title = normalize(track.trackName ?? "")
+        let artist = normalize(track.artistName ?? "")
+        let album = normalize(track.collectionName ?? "")
 
-        let artist = normalize(
-            track.artistName ?? ""
-        )
+        var points = 0
 
-        let album = normalize(
-            track.collectionName ?? ""
-        )
+        if let id = track.artistId,
+           artistIDs.contains(id) {
 
-        var result = 0
+            points += 300
+        }
 
         if title == query {
-            result += 150
+            points += 200
         }
 
         if artist == query {
-            result += 140
+            points += 180
         }
 
         if album == query {
-            result += 110
+            points += 150
         }
 
         if title.contains(query) {
-            result += 70
+            points += 100
         }
 
         if artist.contains(query) {
-            result += 65
+            points += 90
         }
 
         if album.contains(query) {
-            result += 40
+            points += 70
         }
 
-        if title.hasPrefix(query) {
-            result += 30
-        }
-
-        if artist.hasPrefix(query) {
-            result += 25
-        }
+        let words = keyword
+            .split(whereSeparator: { $0.isWhitespace })
+            .map { normalize(String($0)) }
+            .filter { !$0.isEmpty }
 
         let combined = title + artist + album
 
-        let words = keyword.split {
-            $0.isWhitespace
+        if words.count > 1 &&
+            words.allSatisfy({ combined.contains($0) }) {
+
+            points += 120
         }
 
-        for word in words {
-
-            let normalizedWord = normalize(
-                String(word)
-            )
-
-            if !normalizedWord.isEmpty &&
-                combined.contains(normalizedWord) {
-
-                result += 25
-            }
-        }
-
-        return result
+        return points
     }
 
     // MARK: - メイン検索
@@ -236,112 +228,146 @@ final class CatalogController {
             in: .whitespacesAndNewlines
         )
 
-        guard !term.isEmpty else {
+        guard !normalize(term).isEmpty else {
             return []
         }
 
-        // 通常検索
+        // 通常検索とアーティスト検索を同時実行
 
-        var tracks = try await fetchTracks(
-            keyword: term,
-            limit: 100
-        )
+        async let songTask = searchSongs(term)
+        async let artistTask = try? searchArtists(term)
 
-        // アーティスト・曲名・アルバム検索
+        var tracks = try await songTask
 
-        async let artistResults = try? fetchTracks(
-            keyword: term,
-            attribute: "artistTerm",
-            limit: 100
-        )
+        let artists = await artistTask ?? []
 
-        async let songResults = try? fetchTracks(
-            keyword: term,
-            attribute: "songTerm",
-            limit: 100
-        )
+        let query = normalize(term)
 
-        async let albumResults = try? fetchTracks(
-            keyword: term,
-            attribute: "albumTerm",
-            limit: 100
-        )
+        var artistIDs = Set<Int64>()
 
-        tracks += await artistResults ?? []
-        tracks += await songResults ?? []
-        tracks += await albumResults ?? []
+        // 名前が一致するアーティストを取得
 
-        // 重複除去
+        for artist in artists {
+
+            guard let id = artist.artistId,
+                  let name = artist.artistName else {
+                continue
+            }
+
+            if normalize(name) == query {
+                artistIDs.insert(id)
+            }
+        }
+
+        // 一致したアーティストの楽曲を追加
+
+        let additionalTracks = await withTaskGroup(
+            of: [Track].self
+        ) { group -> [Track] in
+
+            for id in artistIDs.prefix(3) {
+
+                group.addTask {
+
+                    return (
+                        try? await self.lookupArtistSongs(id)
+                    ) ?? []
+                }
+            }
+
+            var results: [Track] = []
+
+            for await songs in group {
+                results += songs
+            }
+
+            return results
+        }
+
+        tracks += additionalTracks
+
+        // 重複・無関係な曲を除外
 
         var usedIDs = Set<Int64>()
 
-        let uniqueTracks = tracks.filter { track in
+        var ranked: [(track: Track, points: Int, order: Int)] = []
+
+        for (index, track) in tracks.enumerated() {
 
             guard let id = track.trackId else {
-                return false
+                continue
             }
 
             guard track.isStreamable != false else {
-                return false
+                continue
             }
 
-            return usedIDs.insert(id).inserted
+            let points = score(
+                track,
+                keyword: term,
+                artistIDs: artistIDs
+            )
+
+            // 関連度0の曲は表示しない
+
+            guard points > 0 else {
+                continue
+            }
+
+            guard usedIDs.insert(id).inserted else {
+                continue
+            }
+
+            ranked.append(
+                (
+                    track: track,
+                    points: points,
+                    order: index
+                )
+            )
         }
 
         // 関連度順に並び替え
 
-        let rankedTracks = uniqueTracks
-            .enumerated()
-            .sorted { first, second in
+        ranked.sort {
 
-                let firstScore = score(
-                    track: first.element,
-                    keyword: term
-                )
-
-                let secondScore = score(
-                    track: second.element,
-                    keyword: term
-                )
-
-                if firstScore == secondScore {
-                    return first.offset < second.offset
-                }
-
-                return firstScore > secondScore
+            if $0.points == $1.points {
+                return $0.order < $1.order
             }
-            .map { $0.element }
 
-        // 最大200件
+            return $0.points > $1.points
+        }
 
-        return rankedTracks.prefix(200)
-            .compactMap { track -> [String: Any]? in
+        // 最大200件を返す
 
-                guard let id = track.trackId else {
-                    return nil
-                }
+        return ranked.prefix(200).compactMap { result in
 
-                return [
+            let track = result.track
 
-                    "id": String(id),
-
-                    "title": track.trackName
-                        ?? "不明な曲",
-
-                    "artist": track.artistName
-                        ?? "",
-
-                    "album": track.collectionName
-                        ?? "",
-
-                    "duration":
-                        Double(track.trackTimeMillis ?? 0)
-                        / 1000.0,
-
-                    "artwork": track.artworkUrl100
-                        ?? ""
-                ]
+            guard let id = track.trackId else {
+                return nil
             }
+
+            return [
+                "id": String(id),
+
+                "title": track.trackName
+                    ?? "不明な曲",
+
+                "artist": track.artistName
+                    ?? "",
+
+                "album": track.collectionName
+                    ?? "",
+
+                "duration":
+                    Double(track.trackTimeMillis ?? 0)
+                    / 1000.0,
+
+                "artwork": track.artworkUrl100
+                    ?? ""
+            ]
+        }
     }
 
     // MARK: - Apple Music再生
@@ -352,9 +378,7 @@ final class CatalogController {
         guard !id.isEmpty,
               Int64(id) != nil else {
 
-            throw makeError(
-                "無効な楽曲IDです"
-            )
+            throw makeError("無効な楽曲IDです")
         }
 
         guard await authorize() else {
@@ -368,7 +392,6 @@ final class CatalogController {
             MPMusicPlayerController.systemMusicPlayer
 
         player.setQueue(with: [id])
-
         player.shuffleMode = .off
 
         try await withCheckedThrowingContinuation {
@@ -379,15 +402,11 @@ final class CatalogController {
 
                 if let error = error {
 
-                    continuation.resume(
-                        throwing: error
-                    )
+                    continuation.resume(throwing: error)
 
                 } else {
 
-                    continuation.resume(
-                        returning: ()
-                    )
+                    continuation.resume(returning: ())
                 }
             }
         }
