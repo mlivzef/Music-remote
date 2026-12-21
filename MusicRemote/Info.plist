@@ -7,10 +7,10 @@
     <string>MusicRemote</string>
 
     <key>NSAppleMusicUsageDescription</key>
-    <string>Apple Musicの楽曲を検索・再生するために使用します。</string>
+    <string>Apple Musicの楽曲を再生するために使用します。</string>
 
     <key>NSLocalNetworkUsageDescription</key>
-    <string>同じネットワーク内の端末から音楽を遠隔操作するために使用します。</string>
+    <string>他の端末から音楽を遠隔操作するために使用します。</string>
 
     <key>NSBonjourServices</key>
     <array>
@@ -18,7 +18,10 @@
     </array>
 
     <key>UILaunchScreen</key>
-    <dict/>
+    <dict>
+        <key>UIImageName</key>
+        <string>MusicRemoteLogo</string>
+    </dict>
 
 </dict>
 </plist>
