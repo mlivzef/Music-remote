@@ -51,7 +51,7 @@ struct ContentView: View {
                         .font(.largeTitle)
                         .bold()
 
-                    Text("Version 0.9.4")
+                    Text("Version \(AppVersion.current)")
                         .foregroundColor(.secondary)
 
                     HStack {
@@ -144,7 +144,7 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    Text("MusicRemote Server v0.9.4")
+                    Text("MusicRemote Server v\(AppVersion.current)")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .padding(.top, 8)
@@ -408,7 +408,7 @@ struct ContentView: View {
 
             return .ok(.json([
                 "name": "MusicRemote",
-                "version": "0.9.4",
+                "version": AppVersion.current,
                 "port": 8080,
                 "platform": "iOS"
             ] as [String: Any]))
@@ -1420,7 +1420,7 @@ button {
 
 <div class="footer">
 
-    MusicRemote v0.9.4
+    MusicRemote v\(AppVersion.current)
 
 </div>
 
