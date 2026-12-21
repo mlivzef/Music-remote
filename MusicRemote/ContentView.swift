@@ -43,9 +43,11 @@ struct ContentView: View {
 
                 VStack(spacing: 18) {
 
-                    Image(systemName: "music.note.house.fill")
-                        .font(.system(size: 48))
-                        .foregroundColor(.pink)
+                    Image("MusicRemoteLogo")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 96, height: 96)
+                        .cornerRadius(20)
 
                     Text("MusicRemote")
                         .font(.largeTitle)
