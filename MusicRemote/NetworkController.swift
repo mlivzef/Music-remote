@@ -10,15 +10,24 @@ final class NetworkController {
 
     private let context = CIContext()
 
-    // Wi-FiのIPアドレスを取得
+    // ネットワーク情報
 
-    func getIPAddress() -> String? {
+    private struct NetworkAddress {
 
-        var address: String?
+        let name: String
+        let address: String
+    }
+
+    // IPv4アドレス一覧を取得
+
+    private func getNetworkAddresses() -> [NetworkAddress] {
+
+        var addresses: [NetworkAddress] = []
+
         var interfaces: UnsafeMutablePointer<ifaddrs>?
 
         guard getifaddrs(&interfaces) == 0 else {
-            return nil
+            return []
         }
 
         defer {
@@ -31,25 +40,27 @@ final class NetworkController {
 
             let interface = current.pointee
 
-            defer {
-                pointer = interface.ifa_next
-            }
+            pointer = interface.ifa_next
 
             guard let socketAddress = interface.ifa_addr else {
                 continue
             }
 
-            let family = socketAddress.pointee.sa_family
+            guard socketAddress.pointee.sa_family == UInt8(AF_INET) else {
+                continue
+            }
 
-            guard family == UInt8(AF_INET) else {
+            let flags = Int32(interface.ifa_flags)
+
+            guard (flags & IFF_UP) != 0 else {
+                continue
+            }
+
+            guard (flags & IFF_LOOPBACK) == 0 else {
                 continue
             }
 
             let name = String(cString: interface.ifa_name)
-
-            guard name == "en0" else {
-                continue
-            }
 
             var hostname = [CChar](
                 repeating: 0,
@@ -66,18 +77,112 @@ final class NetworkController {
                 NI_NUMERICHOST
             )
 
-            if result == 0 {
-
-                address = String(cString: hostname)
-
-                break
+            guard result == 0 else {
+                continue
             }
+
+            let address = String(cString: hostname)
+
+            addresses.append(
+                NetworkAddress(
+                    name: name,
+                    address: address
+                )
+            )
         }
 
-        return address
+        return addresses
     }
 
-    // 接続URLを生成
+    // 接続用IPアドレス取得
+
+    func getIPAddress() -> String? {
+
+        let addresses = getNetworkAddresses()
+
+        // テザリング親機
+
+        if let hotspot = addresses.first(where: {
+
+            $0.address == "172.20.10.1" &&
+            !$0.name.hasPrefix("pdp_ip") &&
+            !$0.name.hasPrefix("utun")
+
+        }) {
+
+            return hotspot.address
+        }
+
+        // 通常のWi-Fi
+
+        if let wifi = addresses.first(where: {
+
+            $0.name == "en0" &&
+            !$0.address.hasPrefix("169.254.") &&
+            $0.address != "0.0.0.0"
+
+        }) {
+
+            return wifi.address
+        }
+
+        // テザリング用ブリッジ
+
+        if let bridge = addresses.first(where: {
+
+            $0.name.hasPrefix("bridge") &&
+            isPrivateAddress($0.address)
+
+        }) {
+
+            return bridge.address
+        }
+
+        // その他のLANインターフェース
+
+        if let local = addresses.first(where: {
+
+            $0.name.hasPrefix("en") &&
+            isPrivateAddress($0.address)
+
+        }) {
+
+            return local.address
+        }
+
+        return nil
+    }
+
+    // プライベートIPアドレス判定
+
+    private func isPrivateAddress(_ address: String) -> Bool {
+
+        let parts = address
+            .split(separator: ".")
+            .compactMap { Int($0) }
+
+        guard parts.count == 4 else {
+            return false
+        }
+
+        if parts[0] == 10 {
+            return true
+        }
+
+        if parts[0] == 192 && parts[1] == 168 {
+            return true
+        }
+
+        if parts[0] == 172 &&
+            (16...31).contains(parts[1]) {
+
+            return true
+        }
+
+        return false
+    }
+
+    // サーバーURL生成
 
     func getServerURL(port: Int = 8080) -> String? {
 
@@ -88,15 +193,14 @@ final class NetworkController {
         return "http://\(ip):\(port)"
     }
 
-    // QRコードを生成
+    // QRコード生成
 
-    func generateQRCode(
-        from text: String
-    ) -> UIImage? {
+    func generateQRCode(from text: String) -> UIImage? {
 
         let filter = CIFilter.qrCodeGenerator()
 
         filter.message = Data(text.utf8)
+
         filter.correctionLevel = "M"
 
         guard let output = filter.outputImage else {
@@ -114,13 +218,14 @@ final class NetworkController {
             scaledImage,
             from: scaledImage.extent
         ) else {
+
             return nil
         }
 
         return UIImage(cgImage: cgImage)
     }
 
-    // URLをクリップボードにコピー
+    // URLコピー
 
     func copyURL(port: Int = 8080) {
 
